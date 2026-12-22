@@ -448,8 +448,8 @@ main {
 :root .home-note { font-size: 13px; }
 
 /* Controles como los de iOS */
-:root .field input, :root .search { border: 0; background: var(--surface-2); }
-:root[data-theme="light"] .field input { background: #f2f2f7; }
+:root .field input, :root .field select, :root .search { border: 0; background: var(--surface-2); }
+:root[data-theme="light"] .field input, :root[data-theme="light"] .field select { background: #f2f2f7; }
 :root[data-theme="light"] .search { background: #e3e3e8; }
 :root .field > span { font-size: 13px; letter-spacing: 0; text-transform: none; font-weight: 400; }
 :root .done-btn { background: var(--accent-fill); color: #fff; }
@@ -512,20 +512,27 @@ body.away .app, body.away .sheet-backdrop { visibility: hidden; }
 .field { display: flex; flex-direction: column; gap: 4px; min-width: 0; width: 100%; text-align: left; }
 .field > label { font-size: 13px; color: var(--muted); }
 .field > span { color: var(--muted); }
-.field input, .search { width: 100%; min-width: 0; padding: 12px 14px; border-radius: 10px; color: var(--text); font: inherit; font-size: 16px; }
-.field input:focus, .search:focus { outline: 2px solid var(--accent); outline-offset: -1px; }
+.field input, .field select, .search { width: 100%; min-width: 0; padding: 12px 14px; border-radius: 10px; color: var(--text); font: inherit; font-size: 16px; }
+.field input:focus, .field select:focus, .search:focus { outline: 2px solid var(--accent); outline-offset: -1px; }
 .field input[readonly] { color: var(--muted); }
-:root[data-theme="light"] .sheet .field input { background: #fff; }
+:root[data-theme="light"] .sheet .field input, :root[data-theme="light"] .sheet .field select { background: #fff; }
 .with-btn { display: flex; align-items: center; gap: 4px; }
 .secret-input { font-family: ui-monospace, Menlo, monospace !important; -webkit-text-security: disc; }
 .secret-input.shown { -webkit-text-security: none; }
 
+/* Perfiles: control segmentado; con muchos, se desliza de lado */
+.profiles { display: flex; gap: 10px; align-items: center; }
+.profiles .seg { flex: 1; min-width: 0; overflow-x: auto; scrollbar-width: none; }
+.profiles .seg::-webkit-scrollbar { display: none; }
+.profiles .seg button { flex: 1 0 auto; max-width: 220px; padding: 8px 14px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.profiles .seg button:only-child { max-width: none; }
+.round-btn.plain { background: transparent; color: var(--accent); }
 .list-head { display: flex; gap: 10px; align-items: center; }
 .search { flex: 1; -webkit-appearance: none; appearance: none; }
 .round-btn { flex: none; width: 44px; height: 44px; display: grid; place-items: center; border: 0; border-radius: 50%; background: var(--accent-fill); color: #fff; }
 .group + .group { margin-top: 18px; }
 .group .label { margin-bottom: 6px; }
-.group .label span, .imp h3 span { opacity: .7; font-variant-numeric: tabular-nums; }
+.imp h3 span { opacity: .7; font-variant-numeric: tabular-nums; }
 .doc-list { display: grid; }
 .doc-row { display: flex; align-items: center; padding-right: 6px; min-width: 0; }
 :root .doc-row + .doc-row::after { left: 16px; }

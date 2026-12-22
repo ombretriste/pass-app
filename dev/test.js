@@ -136,6 +136,49 @@ const tests = {
     await a.idle(); await b.idle();
     assert.equal(b.names(), 'dos|B2 uno|A2');
   },
+  async 'perfiles: separados, sincronizados y cada uno con su Excel'() {
+    const a = device(), b = device();
+    const names = (d, id) => d.v.list().filter((i) => d.v.profileOf(i) === id).map((i) => i.n).sort().join();
+    const load = async (d, id, rows, kinds = ['changed']) => {
+      const pl = Importer.plan(d.v.importScope(id), await read(rows));
+      const r = Importer.apply(pl, all(pl, kinds));
+      for (const it of r.puts) if (!it.id) it.w = id;
+      await d.v.change(r);
+      return [pl.fresh.length, pl.changed.length, pl.edited.length, pl.missing.length];
+    };
+    await a.v.create('perfiles', 'clave larga 2');
+    await a.v.change({ puts: [{ n: 'Antigua', p: '1', u: '', l: '', g: '' }] }); // sin perfil, como en la 0.1
+    assert.equal(a.v.profiles().map((p) => p.n).join(), 'Trabajo');
+    assert.equal(names(a, 'main'), 'Antigua');
+    await a.v.change({ puts: [{ pf: 1, n: 'NombrePerfil' }, { id: 'main', pf: 1, n: 'Oficina' }] });
+    const per = a.v.profiles()[1].id;
+    assert.equal(a.v.profiles().map((p) => p.n).join(), 'Oficina,NombrePerfil');
+    assert.equal(a.v.list().length, 1); // los perfiles no salen como claves
+    assert.deepEqual(await load(a, 'main', V1), [11, 0, 0, 0]);
+    // el Excel de un perfil no ve las claves del otro
+    const own = [[1, { B: 'Banco Demo', C: 'zz', D: 'Usuario: yo' }], [2, { B: 'ERP', C: 'otra', D: 'Usuario: DEMO03' }]];
+    assert.deepEqual(await load(a, per, own), [2, 0, 0, 0]);
+    assert.deepEqual(await load(a, 'main', V1), [0, 0, 0, 0]);
+    assert.equal(names(a, per), 'Banco Demo,ERP');
+    // una importada que se mueve sigue ligada a su Excel
+    const inv = a.v.list().find((i) => i.n === 'Intranet');
+    await a.v.change({ puts: [{ ...inv, w: per, xw: 'main' }] });
+    assert.deepEqual(await load(a, 'main', V1), [0, 0, 0, 0]);
+    assert.deepEqual(await load(a, per, own), [0, 0, 0, 0]);
+    assert.equal(names(a, per), 'Banco Demo,ERP,Intranet');
+    await a.idle(); await b.v.login('perfiles', 'clave larga 2');
+    assert.equal(names(b, per), names(a, per));
+    // se borra un perfil mientras otro dispositivo añade ahí una clave: no se pierde, pasa al principal
+    b.online = false;
+    await b.v.change({ puts: [{ n: 'Tardía', p: 'x', u: '', l: '', g: '', w: per }] });
+    await a.v.change({ removes: [per, ...a.v.list().filter((i) => a.v.profileOf(i) === per).map((i) => i.id)] });
+    await a.idle(); b.online = true; await b.idle(); await a.idle();
+    for (const d of [a, b]) {
+      assert.equal(d.v.profiles().length, 1);
+      assert.ok(names(d, 'main').includes('Tardía') && !names(d, 'main').includes('Banco Demo'));
+    }
+    assert.ok(!/NombrePerfil|Oficina/.test(JSON.stringify([...a.store]) + JSON.stringify([...db])));
+  },
   async 'terceros: ni leer, ni escribir, ni crear encima'() {
     const a = device(), c = device();
     await a.v.create('dueño', 'la buena clave');

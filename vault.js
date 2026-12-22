@@ -233,7 +233,24 @@ const Vault = (() => {
   // ---------- Entradas ----------
 
   const newId = () => hex(crypto.getRandomValues(new Uint8Array(12)));
-  const list = () => (ses ? ses.items.filter((it) => !it.del) : []);
+  const list = () => (ses ? ses.items.filter((it) => !it.del && !it.pf) : []);
+
+  // Perfiles (Trabajo, Personal…): son entradas { id, pf: 1, n: nombre } dentro del mismo bloque cifrado, y cada
+  // clave lleva en `w` el id del suyo. El principal existe siempre, aunque no se haya guardado nunca; a él van
+  // las claves sin perfil o de un perfil que ya no existe, para que ninguna quede escondida.
+  const MAIN = 'main';
+  function profiles() {
+    const saved = ses ? ses.items.filter((it) => it.pf && !it.del) : [];
+    const main = saved.find((it) => it.id === MAIN) || { id: MAIN, pf: 1, n: 'Trabajo' };
+    return [main, ...saved.filter((it) => it.id !== MAIN).sort((a, b) => a.n.localeCompare(b.n, 'es') || (a.id < b.id ? -1 : 1))];
+  }
+  const profileOf = (it) => (it.w && profiles().some((p) => p.id === it.w) ? it.w : MAIN);
+  // Claves con las que se compara el Excel de un perfil. Una importada que se ha movido a otro perfil sigue
+  // ligada al suyo (`xw`): así no vuelve a entrar como nueva en la siguiente importación.
+  function importScope(id) {
+    const ids = new Set(profiles().map((p) => p.id));
+    return list().filter((it) => (it.src && ids.has(it.xw) ? it.xw : profileOf(it)) === id);
+  }
   // `puts`: entradas nuevas o cambiadas (completas); `removes`: identificadores que se borran.
   async function change({ puts = [], removes = [] }) {
     const s = ses;
@@ -273,6 +290,7 @@ const Vault = (() => {
 
   return {
     status, errorText, create, login, unlock, lock, forget, deleteAccount, sync, list, change,
+    MAIN, profiles, profileOf, importScope,
     get open() { return !!ses; },
     get name() { return ses?.name || readLocal()?.name || ''; },
     get hasLocal() { return !!readLocal(); },

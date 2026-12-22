@@ -1,12 +1,13 @@
 # PassCTRL
 
-Versión 0.1.1 · by OmT Finance
+Versión 0.2.0 · by OmT Finance
 
 App web (PWA) con las claves de las aplicaciones del trabajo. Lee el mismo Excel cada vez que se vuelve a cargar y actualiza las claves. Mismo estilo que las demás apps de OmT Finance (Apple, claro/oscuro), en gris acero.
 
 ## Funciones
 
-- Lista con buscador: copiar usuario, copiar contraseña, abrir enlace; al tocar una aplicación se ve el detalle, con la contraseña oculta hasta pulsar «Ver».
+- Lista con buscador: copiar usuario, copiar contraseña, abrir enlace; al tocar una aplicación se ve el detalle, con la contraseña a la vista.
+- Perfiles (Trabajo, Personal…) con la misma clave maestra: cada uno con sus claves y su Excel.
 - Alta, edición y borrado a mano (con confirmación).
 - Importar el `.xlsx` cuantas veces se quiera, con un resumen previo que nunca enseña contraseñas.
 - Cifrado en el dispositivo y sincronización entre dispositivos. Bloqueo a los 5 minutos sin uso y al cerrar.
@@ -25,6 +26,10 @@ Se lee en el dispositivo (`xlsx.js`), la primera hoja visible, sin cabecera:
 - **Grupos**: una fila que solo tiene B y acaba en `:` es un título. Si lo primero que le sigue es un código corto (mayúsculas con alguna cifra, hasta 16 caracteres), el grupo acaba en el primer nombre que no lo sea; si no, llega hasta el siguiente título. Si se corrige el grupo a mano, el Excel ya no lo cambia (`gx`).
 - **Emparejado al reimportar**: por nombre (sin mayúsculas ni espacios de más), aunque se haya renombrado en la app. Con nombres repetidos: primero las idénticas, luego por usuario, por contraseña y, si quedan las mismas a cada lado, por orden. Si no cuadran no se adivina: entra como nueva y la otra sale como ausente.
 - **Resumen**: nuevas; cambiadas en el Excel (marcadas); cambiadas a mano en la app (sin marcar: se queda lo de la app); y ausentes (se conservan salvo que se marquen para borrar). Una celda vacía nunca borra lo que hay. Las creadas a mano no cuentan como ausentes.
+
+## Perfiles
+
+Son entradas `{ id, pf: 1, n }` dentro del bloque cifrado; cada clave lleva su perfil en `w`. El principal (`main`, «Trabajo» de serie) existe siempre: se renombra pero no se borra, y recoge las claves sin perfil o de uno que ya no existe. La importación solo se compara con el perfil a la vista; una clave importada que se mueve a otro perfil sigue ligada a su Excel (`xw`).
 
 ## Seguridad
 

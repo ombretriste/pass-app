@@ -1,23 +1,23 @@
 'use strict';
 
 // Versión de la app (se ve en la pantalla de inicio). Arreglos y ajustes: 0.1.x; novedades: 0.x.0.
-const APP_VERSION = '0.1.1';
+const APP_VERSION = '0.2.0';
 const DISPLAY_KEY = 'passctrl:display';
+const PROFILE_KEY = 'passctrl:profile'; // perfil a la vista en este dispositivo (solo su id)
 const INSTALL_HINT_KEY = 'passctrl:installHint';
 const IDLE_LOCK_MS = 5 * 60 * 1000; // se bloquea sola tras este tiempo sin usarla
 const MIN_MASTER = 12;
-const DOTS = '••••••••••';           // siempre igual de largo: no dice cuánto mide la contraseña
 
 const ICONS = {
   key: '<circle cx="8" cy="16" r="4.2"/><path d="M11 13l8.5-8.5M16 8l3 3M13.5 10.5l2 2"/>',
   user: '<circle cx="12" cy="8.5" r="3.8"/><path d="M4.5 20c.8-4 3.9-6 7.5-6s6.7 2 7.5 6"/>',
   copy: '<rect x="8.5" y="8.5" width="11.5" height="11.5" rx="2.5"/><path d="M15.5 8.5V6A2.5 2.5 0 0 0 13 3.5H6A2.5 2.5 0 0 0 3.5 6v7A2.5 2.5 0 0 0 6 15.5h2.5"/>',
   eye: '<path d="M2.5 12S6 5.5 12 5.5 21.5 12 21.5 12 18 18.5 12 18.5 2.5 12 2.5 12z"/><circle cx="12" cy="12" r="3"/>',
-  eyeOff: '<path d="M2.5 12S6 5.5 12 5.5 21.5 12 21.5 12 18 18.5 12 18.5 2.5 12 2.5 12z"/><path d="M4.5 4.5l15 15"/>',
   open: '<path d="M14 4.5h5.5V10M19.5 4.5L11 13"/><path d="M18 14v4.5a1.5 1.5 0 0 1-1.5 1.5h-11A1.5 1.5 0 0 1 4 18.5v-11A1.5 1.5 0 0 1 5.5 6H10"/>',
   plus: '<path d="M12 5v14M5 12h14"/>',
   edit: '<path d="M4.5 19.5l1-4L16 5a2.1 2.1 0 0 1 3 3L8.5 18.5z"/>',
   trash: '<path d="M4.5 7h15M9.5 7V4.5h5V7M6.5 7l1 13h9l1-13"/>',
+  folder: '<path d="M3.5 7.5A2 2 0 0 1 5.5 5.5h4l2 2.5h7a2 2 0 0 1 2 2v7a2 2 0 0 1-2 2h-13a2 2 0 0 1-2-2z"/>',
   sheet: '<rect x="3.5" y="5" width="17" height="14" rx="1.5"/><path d="M3.5 9.7h17M3.5 14.3h17M9.2 5v14M14.8 5v14"/>',
   lock: '<rect x="5" y="10.5" width="14" height="10" rx="2.5"/><path d="M8 10.5V8a4 4 0 0 1 8 0v2.5"/>',
   palette: '<path d="M12 3a9 9 0 1 0 0 18c1.1 0 1.6-.9 1.2-1.8-.5-1-.1-2.2 1.1-2.2H17a4 4 0 0 0 4-4c0-5.5-4-10-9-10z"/><circle cx="7.5" cy="11" r="1.2"/><circle cx="10" cy="7" r="1.2"/><circle cx="15" cy="7.5" r="1.2"/>',
@@ -86,7 +86,7 @@ async function copy(text, what) {
   try {
     await navigator.clipboard.writeText(text);
     toast(`${what} copiada`.replace('Usuario copiada', 'Usuario copiado'));
-  } catch (_) { toast('No se ha podido copiar. Pulsa «Ver» y cópiala a mano.', { warn: true }); }
+  } catch (_) { toast('No se ha podido copiar. Tócala en la lista y cópiala a mano.', { warn: true }); }
 }
 
 // ---------- Entrar, crear la cuenta y desbloquear ----------
@@ -216,16 +216,34 @@ setInterval(checkIdle, 5000);
 document.addEventListener('visibilitychange', () => {
   // Fuera de la vista no queda nada a la vista en el selector de apps
   document.body.classList.toggle('away', document.hidden);
-  if (document.hidden) hideSecrets(); else checkIdle();
+  if (document.hidden) document.querySelectorAll('input.shown').forEach((i) => i.classList.remove('shown'));
+  else checkIdle();
 });
 window.addEventListener('pageshow', checkIdle);
 
 // ---------- Lista ----------
 
 let query = '';
+let profile = load(PROFILE_KEY, Vault.MAIN);
+// El perfil a la vista; si se ha borrado (aquí o en otro dispositivo), el principal
+const current = () => { const all = Vault.profiles(); return all.find((p) => p.id === profile) || all[0]; };
+function setProfile(id) { profile = id; save(PROFILE_KEY, id); drawList(); }
+
+function drawProfiles() {
+  const now = current();
+  $('profiles').innerHTML = `
+    <div class="seg" role="group" aria-label="Perfil">${Vault.profiles().map((p) =>
+      `<button type="button" data-profile="${esc(p.id)}" class="${p.id === now.id ? 'on' : ''}" aria-pressed="${p.id === now.id}">${esc(p.n)}</button>`).join('')}</div>
+    <button type="button" class="round-btn plain" id="profile-edit" aria-label="Perfiles" title="Perfiles">${icon('folder')}</button>`;
+  $('profile-edit').addEventListener('click', openProfiles);
+  const bar = $('profiles').firstElementChild, on = bar.querySelector('.on');
+  bar.scrollLeft = on.offsetLeft - bar.offsetLeft - (bar.clientWidth - on.offsetWidth) / 2; // el elegido, a la vista
+  $('profiles').querySelectorAll('[data-profile]').forEach((b) => b.addEventListener('click', () => setProfile(b.dataset.profile)));
+}
 
 function showList() {
   view.innerHTML = `
+    <div class="profiles" id="profiles"></div>
     <div class="list-head">
       <input class="search" id="search" type="search" placeholder="Buscar" aria-label="Buscar" autocomplete="off" autocapitalize="none" autocorrect="off" spellcheck="false" enterkeyhint="search" />
       <button type="button" class="round-btn" id="add" aria-label="Añadir clave" title="Añadir clave">${icon('plus')}</button>
@@ -246,11 +264,15 @@ function showList() {
 function drawList() {
   const box = $('list');
   if (!box) return;
-  const items = Vault.list();
+  drawProfiles();
+  const here = current().id;
   const words = plain(query).split(/\s+/).filter(Boolean);
-  const found = items.filter((it) => words.every((w) => plain(`${it.n} ${it.u} ${it.g} ${it.l}`).includes(w))).sort(byName);
+  const hits = Vault.list().filter((it) => words.every((w) => plain(`${it.n} ${it.u} ${it.g} ${it.l}`).includes(w)));
+  const found = hits.filter((it) => Vault.profileOf(it) === here).sort(byName);
   if (!found.length) {
-    box.innerHTML = `<p class="empty">${items.length ? 'Ninguna clave coincide con la búsqueda.' : 'Todavía no hay claves. Importa tu Excel o añade la primera con +.'}</p>`;
+    const others = words.length ? Vault.profiles().filter((p) => hits.some((it) => Vault.profileOf(it) === p.id)).map((p) => `«${esc(p.n)}»`) : [];
+    box.innerHTML = `<p class="empty">${words.length ? `Ninguna clave de este perfil coincide con la búsqueda.${others.length ? ` Sí hay en ${others.join(', ')}.` : ''}`
+      : 'Todavía no hay claves en este perfil. Importa un Excel o añade la primera con +.'}</p>`;
     return;
   }
   const groups = new Map([['', []]]);
@@ -258,7 +280,7 @@ function drawList() {
   const named = [...groups.keys()].filter(Boolean).sort((a, b) => a.localeCompare(b, 'es'));
   box.innerHTML = ['', ...named].filter((g) => groups.get(g).length).map((g) => `
     <section class="group">
-      <h2 class="label">${g ? esc(g) : 'Aplicaciones'} <span>${groups.get(g).length}</span></h2>
+      <h2 class="label">${g ? esc(g) : 'Aplicaciones'}</h2>
       <div class="doc-list card">${groups.get(g).map((it) => `
         <div class="doc-row" data-id="${esc(it.id)}">
           <button type="button" class="doc-open" data-do="open"><span><b>${esc(it.n)}</b><small>${it.u ? esc(it.u) : 'Sin usuario'}</small></span></button>
@@ -320,9 +342,8 @@ function openItem(id) {
       <div class="rows">
         <div class="row"><div><small>Usuario</small><span class="val">${it.u ? esc(it.u) : '—'}</span></div>
           ${it.u ? `<button type="button" class="row-btn" data-copy="u" aria-label="Copiar usuario" title="Copiar usuario">${icon('copy', 20)}</button>` : ''}</div>
-        <div class="row"><div><small>Contraseña</small><span class="val mono" id="secret" data-hidden="1">${it.p ? DOTS : '—'}</span></div>
-          ${it.p ? `<button type="button" class="row-btn" id="reveal" aria-label="Ver contraseña" title="Ver contraseña">${icon('eye', 20)}</button>
-          <button type="button" class="row-btn" data-copy="p" aria-label="Copiar contraseña" title="Copiar contraseña">${icon('copy', 20)}</button>` : ''}</div>
+        <div class="row"><div><small>Contraseña</small><span class="val mono" id="secret">${it.p ? esc(it.p) : '—'}</span></div>
+          ${it.p ? `<button type="button" class="row-btn" data-copy="p" aria-label="Copiar contraseña" title="Copiar contraseña">${icon('copy', 20)}</button>` : ''}</div>
         ${it.l ? `<div class="row"><div><small>Enlace</small><span class="val">${esc(it.l)}</span></div>
           ${link ? `<a class="row-btn" href="${esc(link)}" target="_blank" rel="noopener noreferrer" aria-label="Abrir enlace" title="Abrir enlace">${icon('open', 20)}</a>` : ''}</div>` : ''}
       </div>
@@ -334,15 +355,6 @@ function openItem(id) {
     </div>`;
   back.querySelector('[data-close]').addEventListener('click', closeSheet);
   back.querySelectorAll('[data-copy]').forEach((b) => b.addEventListener('click', () => copy(it[b.dataset.copy], b.dataset.copy === 'u' ? 'Usuario' : 'Contraseña')));
-  $('reveal')?.addEventListener('click', () => {
-    const el = $('secret');
-    if (!el.dataset.hidden) return hideSecrets();
-    delete el.dataset.hidden;
-    el.textContent = it.p;
-    $('reveal').innerHTML = icon('eyeOff', 20);
-    $('reveal').setAttribute('aria-label', 'Ocultar contraseña');
-    return undefined;
-  });
   $('edit').addEventListener('click', () => openEdit(it));
   $('del').addEventListener('click', () => confirmSheet({
     title: `Borrar «${it.n}»`,
@@ -351,22 +363,14 @@ function openItem(id) {
     run: () => change({ removes: [it.id] }, 'Clave borrada'),
   }));
 }
-function hideSecrets() {
-  const el = $('secret');
-  if (el && !el.dataset.hidden) {
-    el.dataset.hidden = '1';
-    el.textContent = DOTS;
-    $('reveal').innerHTML = icon('eye', 20);
-    $('reveal').setAttribute('aria-label', 'Ver contraseña');
-  }
-  document.querySelectorAll('input.shown').forEach((i) => i.classList.remove('shown'));
-}
 
 // ---------- Añadir o editar ----------
 // La contraseña va en un campo de texto tapado por estilo, para que el navegador no ofrezca guardarla ni la corrija.
 
 function openEdit(it) {
-  const groups = [...new Set(Vault.list().map((o) => o.g).filter(Boolean))].sort();
+  const all = Vault.profiles();
+  const mine = it ? Vault.profileOf(it) : current().id;
+  const groups = [...new Set(Vault.list().filter((o) => Vault.profileOf(o) === mine).map((o) => o.g).filter(Boolean))].sort();
   const off = 'autocomplete="off" autocapitalize="none" autocorrect="off" spellcheck="false"';
   const back = newSheet();
   back.innerHTML = `
@@ -380,6 +384,7 @@ function openEdit(it) {
       <label class="field"><span>Enlace</span><input id="e-l" value="${esc(it?.l)}" type="text" inputmode="url" ${off} maxlength="1000" /></label>
       <label class="field"><span>Grupo (vacío: ninguno)</span><input id="e-g" value="${esc(it?.g)}" list="e-groups" autocomplete="off" maxlength="80" /></label>
       <datalist id="e-groups">${groups.map((g) => `<option value="${esc(g)}"></option>`).join('')}</datalist>
+      ${all.length > 1 ? `<label class="field"><span>Perfil</span><select id="e-w">${all.map((p) => `<option value="${esc(p.id)}" ${p.id === mine ? 'selected' : ''}>${esc(p.n)}</option>`).join('')}</select></label>` : ''}
       <p class="err" id="e-err" role="alert" hidden></p>
       <div class="sheet-actions">
         <button class="ghost-btn" type="button" data-close>Cancelar</button>
@@ -398,6 +403,11 @@ function openEdit(it) {
     const out = { ...now };
     for (const f of ['n', 'u', 'p', 'l', 'g']) if (!it || next[f] !== (it[f] || '')) out[f] = next[f];
     if (it?.src && next.g !== (it.g || '')) out.gx = true; // grupo corregido a mano: el Excel ya no lo cambia
+    const to = $('e-w')?.value || mine;
+    if (!it || to !== mine) {
+      if (it?.src && !out.xw) out.xw = mine; // sigue ligada al Excel de su perfil de origen
+      out.w = to;
+    }
     closeSheet();
     await change({ puts: [out] }, 'Guardado');
   });
@@ -406,7 +416,7 @@ function openEdit(it) {
 
 // ---------- Importar el Excel ----------
 
-let importing = null; // { pl, parsed } mientras se enseña el resumen
+let importing = null; // el plan, mientras se enseña el resumen
 const FIELD = { p: 'contraseña', u: 'usuario', l: 'enlace', g: 'grupo' };
 
 function pickExcel() {
@@ -434,8 +444,9 @@ $('file-open').addEventListener('change', async (e) => {
   openImport(parsed);
 });
 
-function openImport(parsed) {
-  const items = Vault.list();
+// Solo se compara con las claves del perfil a la vista: las de los demás perfiles ni se tocan ni salen como ausentes.
+function openImport(parsed, into = current()) {
+  const items = Vault.importScope(into.id);
   const pl = Importer.plan(items, parsed);
   importing = pl;
   const manual = items.filter((it) => !it.src && !pl.pairs.some(([, o]) => o.id === it.id)).length;
@@ -458,6 +469,7 @@ function openImport(parsed) {
   back.innerHTML = `
     <div class="sheet import-sheet" role="dialog" aria-modal="true" aria-label="Resumen de la importación">
       <h2 class="sheet-title">${nothing ? 'Todo está al día' : 'Revisa antes de guardar'}</h2>
+      <p class="small muted">Perfil: <b>${esc(into.n)}</b></p>
       <div class="imp-body">
         ${section('Nuevas', '', pl.fresh.map((o) => `<div class="pick"><span>${who(o)}</span></div>`).join(''), pl.fresh.length)}
         ${section('Cambiadas en el Excel', 'Desmarca las que no quieras actualizar.', pl.changed.map((c) => pick('changed', c.it, true, fields(c))).join(''), pl.changed.length)}
@@ -488,15 +500,89 @@ function openImport(parsed) {
     const take = Object.fromEntries(['changed', 'edited', 'missing'].map((k) =>
       [k, new Set([...back.querySelectorAll(`[data-kind="${k}"]:checked`)].map((c) => c.value))]));
     // Si mientras tanto ha llegado algo de otro dispositivo, se rehace el resumen con lo último
-    const fresh = Importer.plan(Vault.list(), parsed);
+    if (!Vault.profiles().some((p) => p.id === into.id)) {
+      closeSheet();
+      toast('Ese perfil se ha borrado en otro dispositivo. No se ha importado nada.', { warn: true });
+      return;
+    }
+    const fresh = Importer.plan(Vault.importScope(into.id), parsed);
     if (JSON.stringify(fresh) !== JSON.stringify(pl)) {
-      openImport(parsed);
+      openImport(parsed, into);
       toast('Ha llegado un cambio de otro dispositivo. Revisa otra vez el resumen.', { warn: true });
       return;
     }
     const edit = Importer.apply(pl, take);
+    for (const it of edit.puts) if (!it.id) it.w = into.id;
     closeSheet();
     if (edit.puts.length || edit.removes.length) await change(edit, 'Claves actualizadas');
+  });
+}
+
+// ---------- Perfiles ----------
+
+function openProfiles() {
+  const back = newSheet();
+  back.innerHTML = `
+    <div class="sheet" role="dialog" aria-modal="true" aria-label="Perfiles">
+      <h2 class="sheet-title">Perfiles</h2>
+      <p class="small muted">Cada perfil tiene sus claves y su propio Excel. Todos se abren con la misma clave maestra.</p>
+      <div class="rows">${Vault.profiles().map((p) => `
+        <div class="row"><div><span class="val">${esc(p.n)}</span></div>
+          <button type="button" class="row-btn" data-rename="${esc(p.id)}" aria-label="Cambiar el nombre de ${esc(p.n)}" title="Cambiar nombre">${icon('edit', 20)}</button>
+          ${p.id === Vault.MAIN ? '' : `<button type="button" class="row-btn" data-drop="${esc(p.id)}" aria-label="Borrar ${esc(p.n)}" title="Borrar">${icon('trash', 20)}</button>`}</div>`).join('')}
+      </div>
+      <div class="sheet-actions">
+        <button class="ghost-btn" type="button" data-close>Cerrar</button>
+        <button class="done-btn" type="button" id="p-new">Nuevo perfil</button>
+      </div>
+    </div>`;
+  const get = (id) => Vault.profiles().find((p) => p.id === id);
+  back.querySelector('[data-close]').addEventListener('click', closeSheet);
+  $('p-new').addEventListener('click', () => openProfileName(null));
+  back.querySelectorAll('[data-rename]').forEach((b) => b.addEventListener('click', () => { const p = get(b.dataset.rename); if (p) openProfileName(p); }));
+  back.querySelectorAll('[data-drop]').forEach((b) => b.addEventListener('click', () => {
+    const p = get(b.dataset.drop);
+    if (!p) return;
+    const inside = () => Vault.list().filter((it) => Vault.profileOf(it) === p.id).map((it) => it.id);
+    const n = inside().length;
+    confirmSheet({
+      title: `Borrar el perfil «${p.n}»`,
+      text: n ? `Se ${n === 1 ? 'borra también su clave' : `borran también sus ${n} claves`} en todos tus dispositivos y no se puede deshacer. Para conservar alguna, antes edítala y cámbiala de perfil.` : 'Está vacío: no se borra ninguna clave.',
+      ok: n ? `Borrar perfil y ${plural(n, 'clave', 'claves')}` : 'Borrar',
+      run: () => {
+        const ids = inside();
+        // Si entre tanto han llegado más claves de otro dispositivo, no se borra nada sin avisar
+        if (ids.length > n) { toast('Han llegado claves nuevas a ese perfil. Vuelve a intentarlo.', { warn: true }); return; }
+        change({ removes: [p.id, ...ids] }, 'Perfil borrado');
+      },
+    });
+  }));
+}
+
+function openProfileName(p) {
+  const others = Vault.profiles().filter((o) => o.id !== p?.id).map((o) => plain(o.n));
+  const back = newSheet();
+  back.innerHTML = `
+    <form class="sheet" id="edit-form" role="dialog" aria-modal="true" aria-label="${p ? 'Cambiar nombre' : 'Nuevo perfil'}">
+      <h2 class="sheet-title">${p ? 'Cambiar nombre' : 'Nuevo perfil'}</h2>
+      <label class="field"><span>Nombre</span><input id="p-n" value="${esc(p ? p.n : others.includes('personal') ? '' : 'Personal')}" autocomplete="off" autocorrect="off" spellcheck="false" maxlength="30" required /></label>
+      <p class="err" id="p-err" role="alert" hidden></p>
+      <div class="sheet-actions">
+        <button class="ghost-btn" type="button" data-close>Cancelar</button>
+        <button class="done-btn" type="submit">Guardar</button>
+      </div>
+    </form>`;
+  back.querySelector('[data-close]').addEventListener('click', openProfiles);
+  $('edit-form').addEventListener('submit', async (e) => {
+    e.preventDefault();
+    const n = $('p-n').value.trim();
+    const bad = !n ? 'Escribe un nombre.' : others.includes(plain(n)) ? 'Ya hay un perfil con ese nombre.' : '';
+    if (bad) { $('p-err').hidden = false; $('p-err').textContent = bad; return; }
+    const before = new Set(Vault.profiles().map((o) => o.id));
+    closeSheet();
+    const ok = await change({ puts: [{ ...(p ? { id: p.id } : {}), pf: 1, n }] }, p ? 'Nombre cambiado' : 'Perfil creado');
+    const made = !p && ok && Vault.profiles().find((o) => !before.has(o.id) && o.n === n);
+    if (made) setProfile(made.id); // se pasa al recién creado
   });
 }
 
@@ -504,6 +590,7 @@ function openImport(parsed) {
 
 const MENU = [
   { label: 'Importar Excel', icon: 'sheet', open: true, run: () => pickExcel() },
+  { label: 'Perfiles', icon: 'folder', open: true, run: () => openProfiles() },
   { label: 'Bloquear ahora', icon: 'lock', open: true, run: () => lockNow() },
   { label: 'Cuenta', icon: 'user', open: true, run: () => openAccountSheet() },
   { label: 'Opciones de visualización', icon: 'palette', run: () => openDisplaySheet() },
@@ -581,8 +668,14 @@ const HELP = [
   ] },
   { icon: 'key', title: 'Ver y copiar', items: [
     'En la lista, el icono de la persona copia el <b>usuario</b> y el de la llave copia la <b>contraseña</b>, sin mostrarla.',
-    'Toca una aplicación para <b>ver</b> la contraseña, abrir su enlace, <b>editarla</b> o <b>borrarla</b>.',
+    'Toca una aplicación para <b>ver</b> su contraseña, abrir su enlace, <b>editarla</b> o <b>borrarla</b>.',
     'Los códigos que van debajo de un título del Excel entran en ese <b>grupo</b>. Si alguno no es de ahí, cámbialo al editarlo y se respetará en las próximas importaciones.',
+  ] },
+  { icon: 'folder', title: 'Perfiles', items: [
+    'Separan tus claves, por ejemplo <b>Trabajo</b> y <b>Personal</b>. Cambia de uno a otro arriba de la lista.',
+    'Con el botón de la carpeta, o en <b>⋯ › Perfiles</b>, puedes crear, renombrar y borrar perfiles.',
+    'El Excel se importa en el <b>perfil que tengas a la vista</b> y no toca los demás.',
+    'Para pasar una clave a otro perfil, edítala y cambia <b>Perfil</b>.',
   ] },
   { icon: 'lock', title: 'Seguridad', items: [
     'Todo se cifra con tu clave maestra <b>antes de salir del dispositivo</b>. El servidor solo guarda datos ilegibles.',
