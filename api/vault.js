@@ -33,11 +33,19 @@ const FAIL_WINDOW_S = 15 * 60;        // …cada 15 minutos
 const MAX_SIGNUPS = 5;                // cuentas nuevas por IP…
 const SIGNUP_WINDOW_S = 24 * 60 * 60; // …al día
 
-// Las escrituras comprueban y guardan en un solo paso, para que dos dispositivos no se pisen.
+// Cada operación comprueba el acceso y actúa en un solo guion. Así dos dispositivos no se pisan y, además, se
+// ejecuta siempre en la base principal: una lectura suelta puede ir a una réplica atrasada, que justo después
+// de crear la cuenta todavía no la conoce y contestaría «no autorizado».
 const REGISTER_SCRIPT = `
 if redis.call('EXISTS', KEYS[1]) == 1 then return 0 end
 redis.call('HSET', KEYS[1], 'verifier', ARGV[1], 'rev', 1, 'blob', ARGV[2], 'at', ARGV[3])
 return 1`;
+const GET_SCRIPT = `
+if redis.call('HGET', KEYS[1], 'verifier') ~= ARGV[1] then return {-1, 0, ''} end
+return {1, redis.call('HGET', KEYS[1], 'rev'), redis.call('HGET', KEYS[1], 'blob')}`;
+const DELETE_SCRIPT = `
+if redis.call('HGET', KEYS[1], 'verifier') ~= ARGV[1] then return -1 end
+return redis.call('DEL', KEYS[1])`;
 const PUT_SCRIPT = `
 if redis.call('HGET', KEYS[1], 'verifier') ~= ARGV[1] then return {-1, 0} end
 local rev = tonumber(redis.call('HGET', KEYS[1], 'rev') or '0')
@@ -59,14 +67,6 @@ async function redis(...command) {
 async function sha256hex(text) {
   const buf = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(text));
   return [...new Uint8Array(buf)].map((b) => b.toString(16).padStart(2, '0')).join('');
-}
-
-// Comparación en tiempo constante.
-function sameHex(a, b) {
-  if (typeof a !== 'string' || a.length !== b.length) return false;
-  let diff = 0;
-  for (let i = 0; i < a.length; i++) diff |= a.charCodeAt(i) ^ b.charCodeAt(i);
-  return diff === 0;
 }
 
 // Se apunta el intento ANTES de mirarlo, en un solo paso: así tampoco se salta el tope con peticiones a la vez.
@@ -121,32 +121,23 @@ module.exports = async (req, res) => {
       return res.status(200).json({ rev: 1 });
     }
 
-    const stored = await redis('HGET', key, 'verifier');
-    if (!stored || !sameHex(stored, verifier)) {
-      return res.status(401).json({ error: 'auth' }); // mismo error si no existe: no revela usuarios
-    }
-    await refund(failKey);
-
+    let reply;
     if (action === 'get') {
-      const [rev, saved] = await redis('HMGET', key, 'rev', 'blob');
-      if (Number.isInteger(body.rev) && body.rev === Number(rev)) return res.status(200).json({ rev: Number(rev), same: true });
-      return res.status(200).json({ rev: Number(rev), blob: saved });
-    }
-
-    if (action === 'put') {
+      const [ok, rev, saved] = await redis('EVAL', GET_SCRIPT, 1, key, verifier);
+      if (ok === 1) reply = body.rev === Number(rev) ? { rev: Number(rev), same: true } : { rev: Number(rev), blob: saved };
+    } else if (action === 'put') {
       if (badBlob() || !Number.isInteger(body.baseRev)) return res.status(400).json({ error: 'bad-request' });
       const [ok, rev] = await redis('EVAL', PUT_SCRIPT, 1, key, verifier, body.baseRev, blob, Date.now());
-      if (ok === -1) return res.status(401).json({ error: 'auth' });
-      if (!ok) return res.status(409).json({ error: 'conflict' });
-      return res.status(200).json({ rev });
-    }
+      if (ok === 1) reply = { rev };
+      else if (ok === 0) reply = { conflict: true };
+    } else if (action === 'delete') {
+      if (await redis('EVAL', DELETE_SCRIPT, 1, key, verifier) === 1) reply = { ok: true };
+    } else return res.status(400).json({ error: 'bad-action' });
 
-    if (action === 'delete') {
-      await redis('DEL', key);
-      return res.status(200).json({ ok: true });
-    }
-
-    return res.status(400).json({ error: 'bad-action' });
+    if (!reply) return res.status(401).json({ error: 'auth' }); // mismo error si no existe: no revela usuarios
+    await refund(failKey);
+    if (reply.conflict) return res.status(409).json({ error: 'conflict' });
+    return res.status(200).json(reply);
   } catch (err) {
     console.error('almacén:', err.message);
     return res.status(502).json({ error: 'storage' });

@@ -1,7 +1,7 @@
 'use strict';
 
 // Versión de la app (se ve en la pantalla de inicio). Arreglos y ajustes: 0.1.x; novedades: 0.x.0.
-const APP_VERSION = '0.1.0';
+const APP_VERSION = '0.1.1';
 const DISPLAY_KEY = 'passctrl:display';
 const INSTALL_HINT_KEY = 'passctrl:installHint';
 const IDLE_LOCK_MS = 5 * 60 * 1000; // se bloquea sola tras este tiempo sin usarla
