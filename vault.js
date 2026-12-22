@@ -1,0 +1,284 @@
+'use strict';
+
+// La caja de claves: cifrado, copia en el dispositivo y sincronización.
+//
+//   clave maestra --PBKDF2 (600.000 vueltas, sal = usuario)--> secreto --HKDF--> auth  (identifica ante el servidor)
+//                                                                          └--> clave AES-GCM (no sale del dispositivo)
+//
+// En localStorage y en el servidor solo hay el bloque cifrado. La clave maestra, `auth` y la clave de
+// cifrado viven en memoria y desaparecen al bloquear.
+const Vault = (() => {
+  const API = 'api/vault';
+  const LOCAL_KEY = 'passctrl:vault'; // { v, name, rev, dirty, blob }
+  const PBKDF2_ITERATIONS = 600000;
+  const TOMBSTONE_MS = 365 * 864e5;   // cuánto se recuerda un borrado, para que llegue a los demás dispositivos
+  const utf8 = new TextEncoder();
+
+  let ses = null; // sesión abierta; null = bloqueada
+  // Sube al abrir otra sesión o quitar la cuenta: lo que quede en marcha de la anterior ya no escribe aquí.
+  // Bloquear no la sube, para que termine de guardarse un cambio hecho justo antes.
+  let epoch = 0;
+  let lastSaving = Promise.resolve();
+  let onChange = () => {};
+  const status = { state: 'idle', error: '' }; // idle | sync | offline | error
+
+  // ---------- Cifrado ----------
+
+  const hex = (buf) => [...new Uint8Array(buf)].map((b) => b.toString(16).padStart(2, '0')).join('');
+  const toB64 = (buf) => {
+    const bytes = new Uint8Array(buf);
+    let str = '';
+    for (let i = 0; i < bytes.length; i += 0x8000) str += String.fromCharCode(...bytes.subarray(i, i + 0x8000));
+    return btoa(str);
+  };
+  const fromB64 = (str) => Uint8Array.from(atob(str), (ch) => ch.charCodeAt(0));
+  const cleanName = (name) => name.normalize('NFKC').trim().toLowerCase();
+
+  async function derive(username, password) {
+    const name = cleanName(username);
+    const base = await crypto.subtle.importKey('raw', utf8.encode(password.normalize('NFKC')), 'PBKDF2', false, ['deriveBits']);
+    const secret = await crypto.subtle.deriveBits(
+      { name: 'PBKDF2', hash: 'SHA-256', salt: utf8.encode(`passctrl:v1:${name}`), iterations: PBKDF2_ITERATIONS }, base, 256);
+    const root = await crypto.subtle.importKey('raw', secret, 'HKDF', false, ['deriveBits', 'deriveKey']);
+    const hkdf = (info) => ({ name: 'HKDF', hash: 'SHA-256', salt: new Uint8Array(32), info: utf8.encode(info) });
+    const [user, auth, key] = await Promise.all([
+      crypto.subtle.digest('SHA-256', utf8.encode(`passctrl-user:${name}`)),
+      crypto.subtle.deriveBits(hkdf('passctrl-auth'), root, 256),
+      crypto.subtle.deriveKey(hkdf('passctrl-enc'), root, { name: 'AES-GCM', length: 256 }, false, ['encrypt', 'decrypt']),
+    ]);
+    return { name, user: hex(user), auth: hex(auth), key };
+  }
+
+  const aad = (s) => utf8.encode(`passctrl:v1:${s.user}`); // ata el bloque a su cuenta
+  async function seal(s, items) {
+    const plain = utf8.encode(JSON.stringify({ v: 1, items }));
+    const iv = crypto.getRandomValues(new Uint8Array(12));
+    const ct = await crypto.subtle.encrypt({ name: 'AES-GCM', iv, additionalData: aad(s) }, s.key, plain);
+    return `${toB64(iv)}.${toB64(ct)}`;
+  }
+  async function open(s, blob) {
+    const [iv, ct] = blob.split('.');
+    const plain = await crypto.subtle.decrypt({ name: 'AES-GCM', iv: fromB64(iv), additionalData: aad(s) }, s.key, fromB64(ct));
+    return JSON.parse(new TextDecoder().decode(plain)).items;
+  }
+
+  // ---------- Mezcla de dos copias ----------
+  // De cada entrada queda la versión más reciente; un borrado es una entrada { id, upd, del: true }.
+
+  const canon = (it) => JSON.stringify(it, Object.keys(it).concat(Object.keys(it.x || {})).sort());
+  const fingerprint = (items) => items.map(canon).sort().join('\n');
+  function merge(mine, theirs) {
+    const byId = new Map(mine.map((it) => [it.id, it]));
+    for (const it of theirs) {
+      const have = byId.get(it.id);
+      if (!have || it.upd > have.upd || (it.upd === have.upd && canon(it) > canon(have))) byId.set(it.id, it);
+    }
+    return [...byId.values()];
+  }
+
+  // ---------- Copia en el dispositivo ----------
+
+  function readLocal() {
+    try {
+      const rec = JSON.parse(localStorage.getItem(LOCAL_KEY));
+      return rec && rec.v === 1 && rec.name && rec.blob ? rec : null;
+    } catch (_) { return null; }
+  }
+  // Los guardados van en fila, para que uno antiguo no termine después de uno nuevo.
+  function persist(s) {
+    const run = async () => {
+      const { rev, dirty, items } = s;
+      const blob = await seal(s, items);
+      if (s.epoch === epoch) localStorage.setItem(LOCAL_KEY, JSON.stringify({ v: 1, name: s.name, rev, dirty, blob }));
+    };
+    s.saving = s.saving.then(run, run);
+    lastSaving = s.saving.catch(() => {});
+    return s.saving;
+  }
+
+  // ---------- Servidor ----------
+
+  async function call(s, action, extra = {}) {
+    let res;
+    try {
+      res = await fetch(API, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ action, user: s.user, auth: s.auth, ...extra }),
+        signal: AbortSignal.timeout?.(20000),
+      });
+    } catch (_) { throw new Error('offline'); }
+    const out = await res.json().catch(() => null);
+    if (!res.ok) throw new Error(out?.error || 'server');
+    // Respuesta cortada a medias: como si no hubiera llegado
+    if (!out || (action !== 'delete' && !Number.isInteger(out.rev))) throw new Error('offline');
+    return out;
+  }
+
+  const ERRORS = {
+    auth: 'Usuario o clave maestra incorrectos.',
+    'bad-key': 'La clave maestra no es correcta.',
+    exists: 'Ese usuario ya existe. Elige otro o entra con tu clave maestra.',
+    'too-many': 'Demasiados intentos. Espera 15 minutos.',
+    'too-many-signups': 'Demasiadas cuentas nuevas desde esta conexión. Prueba mañana.',
+    'not-configured': 'Falta conectar la base de datos en Vercel (Storage › Upstash Redis).',
+    offline: 'No hay conexión con el servidor.',
+    OperationError: 'No se han podido descifrar los datos de la nube.',
+    QuotaExceededError: 'No queda sitio en este dispositivo para guardar los datos.',
+  };
+  const errorText = (err) => ERRORS[err.message] || ERRORS[err.name] || 'El servidor no ha podido completar la operación.';
+
+  function setStatus(s, state, error = '') {
+    if (s !== ses) return;
+    status.state = state;
+    status.error = error;
+    onChange('status');
+  }
+
+  async function absorb(s, remote) {
+    const theirs = await open(s, remote.blob);
+    s.items = merge(s.items, theirs);
+    s.rev = remote.rev;
+    s.dirty = fingerprint(s.items) !== fingerprint(theirs);
+    s.seq += 1;
+    await persist(s);
+    if (s === ses) onChange('items');
+  }
+
+  async function round(s) {
+    for (let i = 0; i < 6 && s.epoch === epoch; i += 1) {
+      if (!s.dirty) {
+        const out = await call(s, 'get', { rev: s.rev });
+        if (out.same) return;
+        await absorb(s, out);
+        if (!s.dirty) return;
+      }
+      const seq = s.seq;
+      try {
+        const out = await call(s, 'put', { baseRev: s.rev, blob: await seal(s, s.items) });
+        s.rev = out.rev;
+        if (s.seq === seq) s.dirty = false; // si se ha editado mientras subía, queda otra vuelta
+        await persist(s);
+        if (!s.dirty) return;
+      } catch (err) {
+        if (err.message !== 'conflict') throw err;
+        await absorb(s, await call(s, 'get'));
+        if (!s.dirty) return;
+      }
+    }
+    if (s.epoch === epoch) throw new Error('server');
+  }
+
+  function sync() {
+    const s = ses;
+    if (!s) return Promise.resolve();
+    if (s.running) { s.again = true; return s.running; }
+    setStatus(s, 'sync');
+    s.running = (async () => {
+      try {
+        do { s.again = false; await round(s); } while (s.again);
+        setStatus(s, 'idle');
+      } catch (err) {
+        if (err.message === 'offline') setStatus(s, 'offline');
+        else if (err.message === 'auth') setStatus(s, 'error', 'La nube ya no reconoce esta cuenta. Tus claves siguen en este dispositivo.');
+        else setStatus(s, 'error', errorText(err));
+      } finally { s.running = null; }
+    })();
+    return s.running;
+  }
+
+  // ---------- Abrir y cerrar ----------
+
+  const start = (keys, { items, rev, dirty }) => {
+    status.state = 'idle';
+    status.error = '';
+    epoch += 1;
+    ses = { ...keys, items, rev, dirty, epoch, seq: 0, saving: Promise.resolve(), running: null, again: false };
+    return ses;
+  };
+  async function create(username, password) {
+    const keys = await derive(username, password);
+    const out = await call(keys, 'register', { blob: await seal(keys, []) });
+    await persist(start(keys, { items: [], rev: out.rev, dirty: false }));
+  }
+  async function login(username, password) {
+    const keys = await derive(username, password);
+    const out = await call(keys, 'get');
+    await persist(start(keys, { items: await open(keys, out.blob), rev: out.rev, dirty: false }));
+  }
+  async function unlock(password) {
+    let rec = readLocal();
+    if (!rec) throw new Error('bad-key');
+    const keys = await derive(rec.name, password);
+    await lastSaving; // lo que la sesión anterior estuviera terminando de guardar
+    rec = readLocal();
+    if (!rec || rec.name !== keys.name) throw new Error('bad-key');
+    let items;
+    try { items = await open(keys, rec.blob); } catch (_) { throw new Error('bad-key'); }
+    start(keys, { items, rev: rec.rev, dirty: !!rec.dirty });
+  }
+  const lock = () => { ses = null; };
+
+  // Quita la cuenta de este dispositivo; en la nube sigue.
+  function forget() {
+    epoch += 1;
+    ses = null;
+    localStorage.removeItem(LOCAL_KEY);
+  }
+  async function deleteAccount() {
+    await call(ses, 'delete');
+    forget();
+  }
+
+  // ---------- Entradas ----------
+
+  const newId = () => hex(crypto.getRandomValues(new Uint8Array(12)));
+  const list = () => (ses ? ses.items.filter((it) => !it.del) : []);
+  // `puts`: entradas nuevas o cambiadas (completas); `removes`: identificadores que se borran.
+  async function change({ puts = [], removes = [] }) {
+    const s = ses;
+    if (!s) throw new Error('bad-key');
+    const now = Date.now();
+    const byId = new Map(s.items.map((it) => [it.id, it]));
+    const stamp = (id) => Math.max(now, (byId.get(id)?.upd || 0) + 1); // aunque el reloj vaya atrasado
+    for (const it of puts) { const id = it.id || newId(); byId.set(id, { ...it, id, upd: stamp(id) }); }
+    for (const id of removes) if (byId.has(id)) byId.set(id, { id, upd: stamp(id), del: true });
+    s.items = [...byId.values()].filter((it) => !it.del || now - it.upd < TOMBSTONE_MS);
+    s.dirty = true;
+    s.seq += 1;
+    onChange('items');
+    await persist(s);
+    sync();
+  }
+
+  // Otra pestaña del mismo navegador ha guardado algo: se incorpora para no pisarlo.
+  if (typeof window !== 'undefined') window.addEventListener('storage', async (e) => {
+    if (e.key !== LOCAL_KEY && e.key !== null) return;
+    const s = ses;
+    const rec = readLocal();
+    if (!rec || (s && rec.name !== s.name)) epoch += 1;
+    if (!s || !rec || rec.name !== s.name) { ses = null; onChange('locked'); return; }
+    try {
+      const theirs = await open(s, rec.blob);
+      const before = fingerprint(s.items);
+      s.items = merge(s.items, theirs);
+      const now = fingerprint(s.items);
+      if (now !== fingerprint(theirs)) await persist(s); // la otra pestaña tenía una copia más antigua
+      if (now === before) return;
+      s.dirty = true;
+      s.seq += 1;
+      if (s === ses) { onChange('items'); sync(); }
+    } catch (_) { /* copia ilegible: se queda la de esta pestaña */ }
+  });
+
+  return {
+    status, errorText, create, login, unlock, lock, forget, deleteAccount, sync, list, change,
+    get open() { return !!ses; },
+    get name() { return ses?.name || readLocal()?.name || ''; },
+    get hasLocal() { return !!readLocal(); },
+    get pending() { return ses ? ses.dirty : !!readLocal()?.dirty; },
+    set onChange(fn) { onChange = fn; },
+    _test: { merge },
+  };
+})();
+if (typeof module !== 'undefined') module.exports = Vault;

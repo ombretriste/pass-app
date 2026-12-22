@@ -1,0 +1,579 @@
+/* =====================================================================
+   PassCTRL — mismo lenguaje visual que las apps de OmT Finance, con el estilo
+   Apple (fondo liso, listas agrupadas, barras translúcidas) en gris acero.
+   ===================================================================== */
+:root {
+  --bg: #000000; --surface: #1c1c1e; --surface-2: #2c2c2e; --surface-solid: #1c1c1e;
+  --text: #ffffff; --muted: rgba(235, 235, 245, .6); --line: rgba(84, 84, 88, .65);
+  --accent: #a9bad3; --accent-fill: #566782; --grad-strong: var(--accent-fill);
+  --bar-bg: rgba(22, 22, 24, .78); --shadow: rgba(0, 0, 0, .45);
+  --neg: #ff453a; --warn: #ff9f0a; --radius: 12px;
+  color-scheme: dark;
+}
+:root[data-theme="light"] {
+  --bg: #f2f2f7; --surface: #ffffff; --surface-2: #e5e5ea; --surface-solid: #ffffff;
+  --text: #000000; --muted: rgba(60, 60, 67, .72); --line: rgba(60, 60, 67, .29);
+  --accent: #46566f; --accent-fill: #46566f;
+  --bar-bg: rgba(249, 249, 249, .8); --shadow: rgba(30, 41, 59, .18);
+  --neg: #d92d20; --warn: #c93400;
+  color-scheme: light;
+}
+
+* { box-sizing: border-box; -webkit-tap-highlight-color: transparent; }
+
+html {
+  touch-action: manipulation; /* sin zoom por doble toque */
+  -webkit-text-size-adjust: 100%;
+  text-size-adjust: 100%;
+  background: var(--bg);
+  height: 100%;
+  min-height: 100lvh;
+}
+
+html, body {
+  margin: 0;
+  color: var(--text);
+  font-family: -apple-system, BlinkMacSystemFont, "SF Pro Text", system-ui, sans-serif;
+  -webkit-font-smoothing: antialiased;
+  overscroll-behavior-y: none;
+}
+
+body { min-height: 100%; min-height: 100lvh; background: transparent; overflow-x: clip; }
+
+[hidden] { display: none !important; }
+
+button { font: inherit; color: inherit; cursor: pointer; touch-action: manipulation; }
+button:disabled { cursor: default; }
+
+/* ---------- Pantalla de inicio ---------- */
+.splash {
+  position: fixed;
+  inset: 0;
+  z-index: 100;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: env(safe-area-inset-top) 0 calc(env(safe-area-inset-bottom) + 6vh);
+}
+.sp-main { display: flex; flex-direction: column; align-items: center; gap: 22px; }
+.logo-slot { display: inline-flex; }
+.logo-mark { filter: drop-shadow(0 6px 18px rgba(30, 41, 59, .35)); }
+.logo-mark .lg-shine { opacity: 0; }
+.wordmark { display: flex; flex-direction: column; align-items: center; gap: 10px; }
+.wm-name {
+  font-family: -apple-system, "SF Pro Display", "Helvetica Neue", "Segoe UI", system-ui, sans-serif;
+  font-size: 54px;
+  font-weight: 200;
+  letter-spacing: .01em;
+  line-height: 1;
+  white-space: nowrap;
+}
+.wm-by {
+  font-size: 12px;
+  font-weight: 400;
+  letter-spacing: .32em;
+  margin-right: -.32em;
+  color: var(--muted);
+}
+
+/* Mientras se ve la pantalla de inicio, la app espera oculta debajo */
+body.booting { overflow: hidden; }
+body.booting .app { opacity: 0; visibility: hidden; }
+
+/* Sin botón Entrar, como UnderCTRL 2.0: el icono aparece, la llave se dibuja y un
+   brillo lo recorre; luego la pantalla de inicio se vuelve cristal y deja ver la app.
+   Si se cambian los tiempos del brillo, cambiar también SHINE_DELAY_MS y SHINE_CYCLE_MS en app.js. */
+.splash .lg-tile { transform-box: fill-box; transform-origin: center; animation: lg-tile .45s cubic-bezier(.2, 1.3, .4, 1) both; }
+.splash .lg-doc { stroke-dasharray: 1; stroke-dashoffset: 1; animation: lg-draw .5s .2s cubic-bezier(.5, 0, .3, 1) forwards; }
+.splash .lg-fold { stroke-dasharray: 1; stroke-dashoffset: 1; animation: lg-draw .3s .5s ease-out forwards; }
+.splash .lg-dot { transform-box: fill-box; transform-origin: center; transform: scale(0); animation: lg-pop .35s .62s cubic-bezier(.3, 1.6, .5, 1) forwards; }
+.splash .lg-shine { animation: lg-shine 2.4s .6s ease-in-out infinite; }
+.splash .wordmark { animation: sp-word-in .4s .08s cubic-bezier(.2, .7, .2, 1) both; }
+.splash .sp-version { animation: fade-in .3s .1s ease both; }
+@keyframes lg-tile { from { transform: scale(.82); opacity: 0; } }
+@keyframes lg-draw { to { stroke-dashoffset: 0; } }
+@keyframes lg-pop { to { transform: scale(1); } }
+@keyframes lg-shine {
+  0% { transform: translateX(0) skewX(-18deg); opacity: 0; }
+  6% { opacity: 1; }
+  40% { transform: translateX(190px) skewX(-18deg); opacity: 1; }
+  41%, 100% { transform: translateX(190px) skewX(-18deg); opacity: 0; }
+}
+
+/* La app solo se funde; el leve zoom va en la lista. Un transform en .app haría que la barra fija
+   se colocara respecto a la app y saltara al terminar. */
+body.entering .app { visibility: visible; animation: fade-in-app .6s ease forwards; }
+body.entering .app main { animation: app-in .6s ease forwards; }
+body.entering .splash { animation: splash-glass .7s ease forwards; pointer-events: none; }
+body.entering .sp-main { animation: splash-content .35s ease forwards; }
+
+@keyframes sp-word-in {
+  from { opacity: 0; transform: translateY(10px); }
+}
+@keyframes fade-in-app {
+  from { opacity: 0; }
+  to { opacity: 1; }
+}
+@keyframes app-in {
+  from { transform: scale(.985); }
+  to { transform: none; }
+}
+@keyframes splash-glass {
+  0% { -webkit-backdrop-filter: blur(0); backdrop-filter: blur(0); background: transparent; }
+  35% { -webkit-backdrop-filter: blur(22px) saturate(130%); backdrop-filter: blur(22px) saturate(130%); background: color-mix(in srgb, var(--bg) 35%, transparent); opacity: 1; }
+  100% { -webkit-backdrop-filter: blur(0); backdrop-filter: blur(0); background: transparent; opacity: 0; }
+}
+@keyframes splash-content {
+  to { opacity: 0; transform: scale(1.04); filter: blur(6px); }
+}
+
+/* ---------- App ---------- */
+.app {
+  --top-h: calc(58px + env(safe-area-inset-top));
+  max-width: 560px;
+  margin: 0 auto;
+  padding-bottom: env(safe-area-inset-bottom); /* main ya deja 12px abajo */
+}
+
+.topbar {
+  position: sticky;
+  top: var(--vv, 0px); /* con el teclado de iOS, sigue a la parte visible */
+  z-index: 20;
+  height: var(--top-h);
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  margin-inline: calc(50% - 50vw); /* logo y menú en las esquinas de la pantalla, aunque el contenido vaya centrado */
+  padding: env(safe-area-inset-top) max(12px, env(safe-area-inset-right)) 0 max(12px, env(safe-area-inset-left));
+}
+/* La barra llega de lado a lado de la pantalla aunque su contenido vaya centrado (iPad y ordenador) */
+.topbar::before {
+  content: '';
+  position: absolute;
+  z-index: -1;
+  top: 0;
+  bottom: 0;
+  left: calc(50% - 50vw);
+  width: 100vw;
+  background: var(--bar-bg);
+  -webkit-backdrop-filter: blur(18px) saturate(140%);
+  backdrop-filter: blur(18px) saturate(140%);
+  border-bottom: 1px solid var(--line);
+}
+.brand-wrap { display: flex; align-items: center; gap: 10px; min-width: 0; }
+.brand { font-size: 22px; font-weight: 300; letter-spacing: .01em; white-space: nowrap; }
+
+.icon-btn {
+  width: 42px; height: 42px;
+  flex: 0 0 42px;
+  display: grid; place-items: center;
+  border: 1px solid var(--line);
+  border-radius: 50%;
+  background: transparent;
+}
+.icon-btn:active { background: var(--surface-2); }
+
+main {
+  padding: 12px 16px;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 10px;
+}
+
+.label {
+  margin: 0 0 6px;
+  font-size: 11px;
+  font-weight: 500;
+  text-transform: uppercase;
+  letter-spacing: .2em;
+  color: var(--muted);
+}
+.intro { padding: 2px 4px 0; }
+.intro-text { margin: 0; font-size: 14px; font-weight: 300; line-height: 1.35; }
+.muted, .note { color: var(--muted); }
+.note { font-size: 11px; margin: 2px 4px 0; line-height: 1.4; text-align: center; }
+
+/* ---------- Menú ⋯ ---------- */
+.menu {
+  position: fixed;
+  z-index: 50;
+  min-width: 240px;
+  padding: 6px;
+  border: 1px solid var(--line);
+  border-radius: 14px;
+  background: var(--surface-solid);
+  box-shadow: 0 12px 32px var(--shadow);
+  animation: pop-in .15s ease;
+}
+.menu-item {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  width: 100%;
+  padding: 12px;
+  border: 0;
+  border-radius: 10px;
+  background: transparent;
+  font-size: 16px;
+  text-align: left;
+}
+.menu-item svg { color: var(--accent); }
+.menu-item:active { background: var(--surface-2); }
+
+/* ---------- Hojas emergentes ---------- */
+.sheet-backdrop {
+  position: fixed;
+  inset: 0;
+  z-index: 60;
+  display: flex;
+  align-items: flex-end;
+  justify-content: center;
+  background: rgba(4, 4, 16, .5);
+  animation: fade-in .18s ease;
+}
+:root[data-theme="light"] .sheet-backdrop { background: rgba(30, 41, 59, .3); }
+.sheet {
+  width: 100%;
+  max-width: 520px;
+  padding: 20px 16px calc(16px + env(safe-area-inset-bottom));
+  border: 1px solid var(--line);
+  border-bottom: 0;
+  border-radius: 22px 22px 0 0;
+  background: var(--surface-solid);
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  animation: sheet-up .2s ease;
+}
+.sheet p { margin: 0; }
+.sheet-title { margin: 0 0 4px; font-size: 22px; font-weight: 300; }
+.opt-label {
+  margin: 6px 0 0 !important;
+  font-size: 11px;
+  font-weight: 500;
+  text-transform: uppercase;
+  letter-spacing: .2em;
+  color: var(--muted);
+}
+.small { font-size: 13px; }
+.seg {
+  display: flex;
+  padding: 3px;
+  border: 1px solid var(--line);
+  border-radius: 12px;
+}
+.seg button {
+  flex: 1;
+  padding: 10px;
+  border: 0;
+  border-radius: 9px;
+  background: transparent;
+  color: var(--muted);
+  font-size: 14px;
+  font-weight: 600;
+}
+.seg button.on { background: var(--grad-strong); color: #fff; }
+.done-btn, .ghost-btn {
+  padding: 10px 22px;
+  border-radius: 999px;
+  font-weight: 600;
+}
+.done-btn { border: 0; background: var(--grad-strong); color: #fff; }
+.ghost-btn { border: 1px solid var(--line); background: transparent; }
+.ghost-btn:disabled { opacity: .4; }
+
+/* Hoja centrada con el fondo difuminado (sorteo y aviso de instalación) */
+.sheet-backdrop.center {
+  align-items: center;
+  padding: 16px;
+  background: rgba(4, 4, 16, .35);
+  -webkit-backdrop-filter: blur(14px) saturate(120%);
+  backdrop-filter: blur(14px) saturate(120%);
+}
+:root[data-theme="light"] .sheet-backdrop.center { background: rgba(235, 236, 252, .4); }
+.sheet-backdrop.center .sheet {
+  max-width: 420px;
+  max-height: calc(100dvh - 32px);
+  overflow-y: auto;
+  border-radius: 22px;
+  border-bottom: 1px solid var(--line);
+  padding: 22px 18px 16px;
+  align-items: center;
+  text-align: center;
+  animation: pop-in .22s ease;
+}
+
+/* Aviso breve */
+.toast {
+  position: fixed;
+  left: 50%;
+  bottom: calc(24px + env(safe-area-inset-bottom));
+  z-index: 70;
+  transform: translateX(-50%);
+  padding: 10px 16px;
+  border: 1px solid var(--line);
+  border-radius: 999px;
+  background: var(--surface-solid);
+  box-shadow: 0 8px 24px var(--shadow);
+  font-size: 14px;
+  animation: fade-in .2s ease;
+}
+
+@keyframes sheet-up { from { transform: translateY(40px); opacity: 0; } }
+@keyframes fade-in { from { opacity: 0; } }
+@keyframes pop-in { from { transform: scale(.96); opacity: 0; } }
+
+@media (min-width: 700px) {
+  .sheet-backdrop { align-items: center; }
+  .sheet { border-radius: 22px; border-bottom: 1px solid var(--line); }
+}
+
+@media (max-width: 380px) {
+  .wm-name { font-size: 46px; }
+  main { padding: 10px 12px; gap: 8px; }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  body.entering .app, body.entering .app main, body.entering .splash, body.entering .sp-main,
+  .splash .logo-mark, .splash .lg-tile, .splash .lg-doc, .splash .lg-fold, .splash .lg-dot, .splash .wordmark, .splash .sp-version { animation-duration: .01s; animation-delay: 0s; }
+  .splash .lg-shine { animation: none; }
+}
+
+/* ---------- Aviso emergente: añadir a la pantalla de inicio ---------- */
+.install-sheet { max-width: 400px; }
+.install-logo { display: inline-flex; }
+.install-sheet .sheet-title { font-size: 21px; line-height: 1.25; }
+.install-steps {
+  list-style: none;
+  margin: 4px 0 0;
+  padding: 0;
+  width: 100%;
+  display: grid;
+  gap: 8px;
+  text-align: left;
+}
+.install-steps li {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 10px 12px;
+  border: 1px solid var(--line);
+  border-radius: 14px;
+  font-size: 14px;
+  font-weight: 300;
+  line-height: 1.35;
+}
+.install-steps b { font-weight: 600; }
+.step-icon {
+  flex: 0 0 36px;
+  width: 36px; height: 36px;
+  display: grid; place-items: center;
+  border: 1px solid var(--line);
+  border-radius: 50%;
+  color: var(--accent);
+}
+.install-footer {
+  width: 100%;
+  margin-top: 6px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+}
+.no-more {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 14px;
+  color: var(--muted);
+  white-space: nowrap;
+  cursor: pointer;
+  -webkit-user-select: none;
+  user-select: none;
+}
+.no-more input { width: 20px; height: 20px; margin: 0; accent-color: var(--accent); }
+
+/* Versión de la app, discreta, en la parte de abajo de la pantalla de inicio */
+.sp-version {
+  position: absolute;
+  left: 0; right: 0;
+  bottom: calc(14px + env(safe-area-inset-bottom));
+  margin: 0;
+  text-align: center;
+  font-size: 11px;
+  letter-spacing: .14em;
+  color: var(--muted);
+  opacity: .7;
+}
+
+/* iPhone (pantalla completa): iOS difumina una franja justo debajo de la barra de estado (hora,
+   batería). Pruebas en el iPhone (Up to 40%): con el texto a ~14 px de la hora se ve difuminado por
+   arriba; a ~19 px, limpio. Queda a ~17 px, lo más arriba posible sin que se corte. */
+@supports (padding-top: env(safe-area-inset-top)) {
+  .topbar { padding-top: calc(env(safe-area-inset-top) + 11px); padding-bottom: 7px; }
+  .app { --top-h: calc(52px + env(safe-area-inset-top)); }
+}
+/* Botones de arriba más pequeños, centrados con el título y separado de la línea de debajo */
+.topbar .icon-btn { width: 34px; height: 34px; flex-basis: 34px; }
+.topbar .brand { line-height: 1; }
+
+
+/* ---------- Estilo Apple ---------- */
+:root, body { letter-spacing: -0.01em; }
+/* Barra de arriba: material translúcido con línea fina; título en negrita */
+:root .topbar::before {
+  background: var(--bar-bg); -webkit-backdrop-filter: saturate(180%) blur(20px); backdrop-filter: saturate(180%) blur(20px); border-bottom: .5px solid var(--line); }
+:root .brand { font-weight: 700; font-size: 22px; letter-spacing: .005em; }
+:root .brand b, :root .wm-name b { background: none; color: var(--accent); -webkit-text-fill-color: currentColor; }
+:root .topbar .icon-btn { border: 0; background: var(--surface); color: var(--accent); width: 36px; height: 36px; flex-basis: 36px; }
+:root .icon-btn svg { stroke-width: 1.8; }
+:root .wm-name { font-weight: 700; }
+
+/* Inicio: botones y lista agrupada con separadores, como los Ajustes de iOS */
+:root .home-hero h1 { font-weight: 700; letter-spacing: -.01em; }
+:root .label { letter-spacing: .02em; font-size: 13px; font-weight: 400; text-transform: none; margin-left: 16px; }
+:root .primary-btn { border-radius: var(--radius); background: var(--accent-fill); color: #fff; }
+:root .ghost-big { border: 0; border-radius: var(--radius); background: var(--surface); color: var(--accent); }
+:root .card { border: 0; background: var(--surface); -webkit-backdrop-filter: none; backdrop-filter: none; border-radius: var(--radius); }
+:root .doc-list { gap: 0; }
+:root .doc-row { position: relative; border-radius: 0; }
+:root .doc-row:first-child { border-radius: var(--radius) var(--radius) 0 0; }
+:root .doc-row:last-child { border-bottom-left-radius: var(--radius); border-bottom-right-radius: var(--radius); }
+:root .doc-row:first-child:last-child { border-radius: var(--radius); }
+:root .doc-row + .doc-row::after { content: ''; position: absolute; top: 0; left: 64px; right: 0; height: .5px; background: var(--line); }
+:root .doc-open:active { background: var(--surface-2); }
+:root .doc-open b { font-size: 17px; font-weight: 400; }
+:root .doc-more { color: var(--muted); }
+:root .home-note { font-size: 13px; }
+
+/* Controles como los de iOS */
+:root .field input, :root .search { border: 0; background: var(--surface-2); }
+:root[data-theme="light"] .field input { background: #f2f2f7; }
+:root[data-theme="light"] .search { background: #e3e3e8; }
+:root .field > span { font-size: 13px; letter-spacing: 0; text-transform: none; font-weight: 400; }
+:root .done-btn { background: var(--accent-fill); color: #fff; }
+:root .danger-btn { background: var(--neg); color: #fff; }
+:root .ghost-btn { border: 0; background: var(--surface-2); color: var(--accent); }
+:root .seg { background: color-mix(in srgb, var(--muted) 24%, transparent); border: 0; border-radius: 9px; padding: 2px; }
+:root .seg button { border-radius: 7px; color: var(--text); font-weight: 500; }
+:root .seg button.on { background: var(--surface-2); color: var(--text); box-shadow: 0 3px 8px rgba(0, 0, 0, .12), 0 3px 1px rgba(0, 0, 0, .04); }
+:root[data-theme="light"] .seg button.on { background: #fff; }
+
+/* Hojas, menú, ventanitas y aviso: como los de iOS */
+:root .sheet, :root .menu, :root .toast { border: 0; background: var(--surface-solid); }
+:root[data-theme="light"] .sheet { background: #f2f2f7; }
+:root .sheet { border-radius: 14px 14px 0 0; }
+:root .sheet-backdrop.center .sheet { border-radius: 14px; }
+:root .sheet-title { font-weight: 600; font-size: 17px; }
+:root .menu-item svg { color: var(--accent); }
+:root .opt-label { text-transform: none; letter-spacing: 0; font-size: 13px; color: var(--muted); }
+:root .install-steps li, :root .step-icon { border: 0; background: var(--surface-2); }
+:root[data-theme="light"] .install-steps li { background: #fff; }
+:root .help-sec { border: 0; background: var(--surface-2); }
+:root[data-theme="light"] .help-sec { background: #fff; }
+@media (min-width: 700px) { :root .sheet { border-radius: 14px; } }
+
+
+/* ---------- PassCTRL ---------- */
+main { padding-bottom: calc(24px + env(safe-area-inset-bottom)); gap: 12px; }
+body { background: var(--bg); }
+body.away .app, body.away .sheet-backdrop { visibility: hidden; }
+.sheet { max-height: 92dvh; overflow-y: auto; }
+.sheet-actions { display: flex; justify-content: flex-end; gap: 10px; margin-top: 4px; width: 100%; }
+.sheet-backdrop.center .sheet-actions { justify-content: center; }
+.sheet-backdrop.center .sheet p { line-height: 1.45; }
+.toast { max-width: calc(100vw - 32px); width: max-content; text-align: center; border-radius: 20px; }
+.toast.warn { color: var(--warn); }
+.danger-btn { padding: 10px 22px; border: 0; border-radius: 999px; font-weight: 600; }
+:root .danger-btn { background: #d92d20; }
+.link-btn { padding: 8px; border: 0; background: none; color: var(--accent); font-size: 14px; }
+:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+
+.home-hero { padding: 26px 8px 6px; text-align: center; }
+.home-hero h1 { margin: 0; font-size: 28px; }
+.home-hero p { margin: 8px 0 0; font-size: 15px; color: var(--muted); line-height: 1.4; }
+.lock-badge { display: inline-grid; place-items: center; width: 60px; height: 60px; margin-bottom: 12px; border-radius: 50%; background: var(--surface); color: var(--accent); }
+.login { max-width: 400px; margin: 0 auto; padding: 16px; width: 100%; display: grid; gap: 12px; }
+.err { margin: 0; color: var(--neg); font-size: 14px; }
+.warn-box { padding: 12px 14px; border-radius: 10px; background: color-mix(in srgb, var(--warn) 14%, transparent); font-size: 14px; line-height: 1.4; }
+.warn-box p { margin: 6px 0 10px; }
+.check { display: flex; align-items: center; gap: 10px; min-height: 32px; }
+.check input, .pick input { flex: none; width: 22px; height: 22px; margin: 0; accent-color: var(--accent-fill); }
+
+.primary-btn, .ghost-big { display: flex; align-items: center; justify-content: center; gap: 8px; min-height: 50px; padding: 12px 14px; font-size: 16px; font-weight: 600; }
+.primary-btn { border: 0; }
+.primary-btn:disabled { opacity: .6; }
+.home-actions { display: grid; margin-top: 4px; }
+.home-note { margin: 0 8px; text-align: center; color: var(--muted); line-height: 1.4; cursor: pointer; }
+.home-note.bad { color: var(--neg); }
+.empty { margin: 24px 8px; text-align: center; font-size: 15px; line-height: 1.4; color: var(--muted); }
+
+.field { display: flex; flex-direction: column; gap: 4px; min-width: 0; width: 100%; text-align: left; }
+.field > label { font-size: 13px; color: var(--muted); }
+.field > span { color: var(--muted); }
+.field input, .search { width: 100%; min-width: 0; padding: 12px 14px; border-radius: 10px; color: var(--text); font: inherit; font-size: 16px; }
+.field input:focus, .search:focus { outline: 2px solid var(--accent); outline-offset: -1px; }
+.field input[readonly] { color: var(--muted); }
+:root[data-theme="light"] .sheet .field input { background: #fff; }
+.with-btn { display: flex; align-items: center; gap: 4px; }
+.secret-input { font-family: ui-monospace, Menlo, monospace !important; -webkit-text-security: disc; }
+.secret-input.shown { -webkit-text-security: none; }
+
+.list-head { display: flex; gap: 10px; align-items: center; }
+.search { flex: 1; -webkit-appearance: none; appearance: none; }
+.round-btn { flex: none; width: 44px; height: 44px; display: grid; place-items: center; border: 0; border-radius: 50%; background: var(--accent-fill); color: #fff; }
+.group + .group { margin-top: 18px; }
+.group .label { margin-bottom: 6px; }
+.group .label span, .imp h3 span { opacity: .7; font-variant-numeric: tabular-nums; }
+.doc-list { display: grid; }
+.doc-row { display: flex; align-items: center; padding-right: 6px; min-width: 0; }
+:root .doc-row + .doc-row::after { left: 16px; }
+.doc-open { flex: 1; min-width: 0; padding: 10px 6px 10px 16px; border: 0; background: transparent; text-align: left; border-radius: inherit; }
+.doc-open span { min-width: 0; display: grid; gap: 2px; }
+.doc-open b, .doc-open small { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.doc-open small { font-size: 13px; color: var(--muted); }
+.row-btn { flex: none; width: 42px; height: 44px; display: grid; place-items: center; border: 0; border-radius: 10px; background: transparent; color: var(--accent); }
+.row-btn:active { background: var(--surface-2); }
+
+.rows { border-radius: var(--radius); background: var(--surface-2); }
+:root[data-theme="light"] .rows { background: #fff; }
+.row { display: flex; align-items: center; min-height: 58px; padding: 8px 6px 8px 14px; }
+.row + .row { border-top: .5px solid var(--line); }
+.row > div { flex: 1; min-width: 0; display: grid; gap: 2px; }
+.row small { font-size: 13px; color: var(--muted); }
+.val { font-size: 16px; overflow-wrap: anywhere; -webkit-user-select: text; user-select: text; }
+.mono { font-family: ui-monospace, Menlo, monospace; }
+.action-list { display: flex; flex-wrap: wrap; gap: 8px; width: 100%; }
+.action-list.column { flex-direction: column; }
+.action { flex: 1 1 auto; display: flex; align-items: center; justify-content: center; gap: 8px; padding: 12px 14px; border: 0; border-radius: var(--radius); background: var(--surface-2); color: var(--accent); font-size: 16px; }
+:root[data-theme="light"] .action { background: #fff; }
+.action.danger { color: var(--neg); }
+
+/* Resumen de la importación: la lista se desplaza y los botones quedan siempre a la vista */
+.import-sheet { overflow: hidden; }
+.imp-body { margin-right: -10px; padding-right: 10px; flex: 1; min-height: 0; overflow-y: auto; display: grid; gap: 14px; align-content: start; }
+.imp { display: grid; gap: 6px; min-width: 0; }
+.imp-head { display: flex; align-items: center; justify-content: space-between; min-height: 32px; }
+.imp h3 { margin: 0; font-size: 15px; font-weight: 600; }
+.imp-list { border-radius: var(--radius); background: var(--surface-2); }
+:root[data-theme="light"] .imp-list { background: #fff; }
+.pick { display: flex; align-items: center; gap: 12px; min-height: 44px; padding: 8px 14px; }
+.pick + .pick { border-top: .5px solid var(--line); }
+.pick span { min-width: 0; display: grid; gap: 1px; }
+.pick b { font-size: 16px; font-weight: 400; overflow-wrap: anywhere; }
+.pick small { font-size: 13px; color: var(--muted); overflow-wrap: anywhere; }
+
+/* Instrucciones de uso */
+.help-sheet { max-height: 88dvh; overflow-y: auto; }
+.help-list { display: grid; gap: 8px; }
+.help-sec { border-radius: 14px; }
+.help-sec summary { display: flex; align-items: center; gap: 12px; padding: 12px 14px; cursor: pointer; list-style: none; }
+.help-sec summary::-webkit-details-marker { display: none; }
+.help-icon { flex: none; display: grid; color: var(--accent); }
+.help-sec summary b { flex: 1; min-width: 0; font-size: 15px; font-weight: 500; }
+.help-chev { color: var(--muted); display: grid; transition: transform .2s; }
+.help-sec[open] .help-chev { transform: rotate(90deg); }
+.help-sec ul { margin: 0; padding: 0 16px 14px 34px; display: grid; gap: 8px; font-size: 14px; line-height: 1.5; }
+.help-sec li b { font-weight: 600; }
+

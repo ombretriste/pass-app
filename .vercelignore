@@ -1,0 +1,7 @@
+dev
+README.md
+*.xlsx
+*.xls
+*.csv
+.claude
+dev-preview.html

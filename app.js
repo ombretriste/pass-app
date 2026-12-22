@@ -1,0 +1,791 @@
+'use strict';
+
+// Versión de la app (se ve en la pantalla de inicio). Arreglos y ajustes: 0.1.x; novedades: 0.x.0.
+const APP_VERSION = '0.1.0';
+const DISPLAY_KEY = 'passctrl:display';
+const INSTALL_HINT_KEY = 'passctrl:installHint';
+const IDLE_LOCK_MS = 5 * 60 * 1000; // se bloquea sola tras este tiempo sin usarla
+const MIN_MASTER = 12;
+const DOTS = '••••••••••';           // siempre igual de largo: no dice cuánto mide la contraseña
+
+const ICONS = {
+  key: '<circle cx="8" cy="16" r="4.2"/><path d="M11 13l8.5-8.5M16 8l3 3M13.5 10.5l2 2"/>',
+  user: '<circle cx="12" cy="8.5" r="3.8"/><path d="M4.5 20c.8-4 3.9-6 7.5-6s6.7 2 7.5 6"/>',
+  copy: '<rect x="8.5" y="8.5" width="11.5" height="11.5" rx="2.5"/><path d="M15.5 8.5V6A2.5 2.5 0 0 0 13 3.5H6A2.5 2.5 0 0 0 3.5 6v7A2.5 2.5 0 0 0 6 15.5h2.5"/>',
+  eye: '<path d="M2.5 12S6 5.5 12 5.5 21.5 12 21.5 12 18 18.5 12 18.5 2.5 12 2.5 12z"/><circle cx="12" cy="12" r="3"/>',
+  eyeOff: '<path d="M2.5 12S6 5.5 12 5.5 21.5 12 21.5 12 18 18.5 12 18.5 2.5 12 2.5 12z"/><path d="M4.5 4.5l15 15"/>',
+  open: '<path d="M14 4.5h5.5V10M19.5 4.5L11 13"/><path d="M18 14v4.5a1.5 1.5 0 0 1-1.5 1.5h-11A1.5 1.5 0 0 1 4 18.5v-11A1.5 1.5 0 0 1 5.5 6H10"/>',
+  plus: '<path d="M12 5v14M5 12h14"/>',
+  edit: '<path d="M4.5 19.5l1-4L16 5a2.1 2.1 0 0 1 3 3L8.5 18.5z"/>',
+  trash: '<path d="M4.5 7h15M9.5 7V4.5h5V7M6.5 7l1 13h9l1-13"/>',
+  sheet: '<rect x="3.5" y="5" width="17" height="14" rx="1.5"/><path d="M3.5 9.7h17M3.5 14.3h17M9.2 5v14M14.8 5v14"/>',
+  lock: '<rect x="5" y="10.5" width="14" height="10" rx="2.5"/><path d="M8 10.5V8a4 4 0 0 1 8 0v2.5"/>',
+  palette: '<path d="M12 3a9 9 0 1 0 0 18c1.1 0 1.6-.9 1.2-1.8-.5-1-.1-2.2 1.1-2.2H17a4 4 0 0 0 4-4c0-5.5-4-10-9-10z"/><circle cx="7.5" cy="11" r="1.2"/><circle cx="10" cy="7" r="1.2"/><circle cx="15" cy="7.5" r="1.2"/>',
+  info: '<circle cx="12" cy="12" r="8.5"/><path d="M12 11v5.5"/><circle cx="12" cy="7.8" r=".6" fill="currentColor"/>',
+  help: '<circle cx="12" cy="12" r="8.5"/><path d="M9.6 9.6a2.5 2.5 0 1 1 3.5 2.3c-.7.3-1.1.8-1.1 1.5v.4"/><circle cx="12" cy="16.8" r=".6" fill="currentColor"/>',
+  chevron: '<path d="M9 5l7 7-7 7"/>',
+};
+const icon = (name, size = 22) =>
+  `<svg viewBox="0 0 24 24" width="${size}" height="${size}" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${ICONS[name]}</svg>`;
+
+// Logo de PassCTRL (by OmT Finance), como las demás apps 2.0: una llave blanca sobre un cuadrado redondeado
+// con degradado de acero. En la entrada el cuadrado aparece, la llave se dibuja, salen los dientes y un
+// brillo lo recorre (clases lg-*, animadas solo dentro de .splash).
+// Cada logo lleva sus propios id (puede haber varios en la página).
+let logoCount = 0;
+function logoSVG(size) {
+  const n = logoCount++;
+  return `
+    <svg class="logo-mark" viewBox="0 0 120 120" width="${size}" height="${size}" fill="none" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+      <defs>
+        <linearGradient id="pss-bg${n}" x1="0" y1="0" x2="1" y2="1">
+          <stop offset="0" stop-color="#1e293b"/><stop offset=".55" stop-color="#475569"/><stop offset="1" stop-color="#a3b3c9"/>
+        </linearGradient>
+        <linearGradient id="pss-gl${n}" x1="0" y1="0" x2="0" y2="1">
+          <stop offset="0" stop-color="#fff" stop-opacity=".28"/><stop offset=".5" stop-color="#fff" stop-opacity="0"/>
+        </linearGradient>
+        <linearGradient id="pss-sh${n}" x1="0" y1="0" x2="1" y2="0">
+          <stop offset="0" stop-color="#fff" stop-opacity="0"/><stop offset=".5" stop-color="#fff" stop-opacity=".45"/><stop offset="1" stop-color="#fff" stop-opacity="0"/>
+        </linearGradient>
+        <clipPath id="pss-cl${n}"><rect width="120" height="120" rx="26.9"/></clipPath>
+      </defs>
+      <g class="lg-tile">
+        <rect width="120" height="120" rx="26.9" fill="url(#pss-bg${n})"/>
+        <rect width="120" height="120" rx="26.9" fill="url(#pss-gl${n})"/>
+      </g>
+      <g clip-path="url(#pss-cl${n})"><rect class="lg-shine" x="-50" y="-10" width="34" height="140" fill="url(#pss-sh${n})"/></g>
+      <g transform="rotate(-45 60 60)" stroke="#fff" stroke-width="7">
+        <circle class="lg-doc" pathLength="1" cx="38" cy="60" r="16.5"/>
+        <path class="lg-fold" pathLength="1" d="M54.5 60H98"/>
+        <path class="lg-dot" d="M82 60v12M96 60v14"/>
+      </g>
+    </svg>`;
+}
+document.querySelectorAll('[data-logo]').forEach((el) => { el.innerHTML = logoSVG(Number(el.dataset.logo)); });
+document.getElementById('app-version').textContent = `Versión ${APP_VERSION}`;
+
+// ---------- Utilidades ----------
+
+const $ = (id) => document.getElementById(id);
+const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+const load = (key, fallback) => { try { return JSON.parse(localStorage.getItem(key)) ?? fallback; } catch (_) { return fallback; } };
+const save = (key, value) => { try { localStorage.setItem(key, JSON.stringify(value)); } catch (_) { /* sin almacenamiento */ } };
+const plain = (s) => String(s ?? '').normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase();
+const byName = (a, b) => a.n.localeCompare(b.n, 'es', { numeric: true, sensitivity: 'base' }) || (a.u || '').localeCompare(b.u || '', 'es');
+const plural = (n, one, many) => `${n} ${n === 1 ? one : many}`;
+// Solo se abren enlaces web: nada de javascript:, data: ni otros esquemas
+function webLink(text) {
+  const s = String(text || '').trim();
+  if (!s) return '';
+  try {
+    const url = new URL(/^[a-z][a-z0-9+.-]*:/i.test(s) && !/^[\w.-]+:\d+(\/|$)/.test(s) ? s : `https://${s}`);
+    return (url.protocol === 'https:' || url.protocol === 'http:') && url.hostname.includes('.') ? url.href : '';
+  } catch (_) { return ''; }
+}
+async function copy(text, what) {
+  try {
+    await navigator.clipboard.writeText(text);
+    toast(`${what} copiada`.replace('Usuario copiada', 'Usuario copiado'));
+  } catch (_) { toast('No se ha podido copiar. Pulsa «Ver» y cópiala a mano.', { warn: true }); }
+}
+
+// ---------- Entrar, crear la cuenta y desbloquear ----------
+
+const view = $('view');
+let loginMode = 'login';
+
+function show() {
+  if (Vault.open) return showList();
+  return Vault.hasLocal ? renderLock() : renderLogin();
+}
+
+async function submitting(button, busyText, work) {
+  const label = button.textContent;
+  const err = $('l-err');
+  err.hidden = true;
+  button.disabled = true;
+  button.textContent = busyText;
+  await new Promise((r) => { setTimeout(r, 30); }); // que se vea el texto antes de calcular la clave
+  try {
+    await work();
+    touch();
+    showList();
+    return true;
+  } catch (e) {
+    err.textContent = Vault.errorText(e);
+    err.hidden = false;
+    button.disabled = false;
+    button.textContent = label;
+    return false;
+  }
+}
+
+function renderLogin() {
+  const create = loginMode === 'create';
+  view.innerHTML = `
+    <section class="home-hero">
+      <h1>Tus claves</h1>
+      <p>Las contraseñas de tus aplicaciones, cifradas en este dispositivo y al día en todos los demás.</p>
+    </section>
+    <form class="card login" id="login-form">
+      <div class="seg" role="group" aria-label="Cuenta">
+        <button type="button" data-mode="login" class="${create ? '' : 'on'}" aria-pressed="${!create}">Entrar</button>
+        <button type="button" data-mode="create" class="${create ? 'on' : ''}" aria-pressed="${create}">Crear cuenta</button>
+      </div>
+      <label class="field"><span>Usuario</span><input id="l-user" name="username" autocomplete="username" autocapitalize="none" autocorrect="off" spellcheck="false" maxlength="80" required /></label>
+      <label class="field"><span>Clave maestra</span><input id="l-pass" name="password" type="password" autocomplete="${create ? 'new-password' : 'current-password'}" required /></label>
+      ${create ? `
+        <label class="field"><span>Repite la clave maestra</span><input id="l-pass2" type="password" autocomplete="new-password" required /></label>
+        <div class="warn-box">
+          <b>Si olvidas la clave maestra, no hay forma de recuperarla.</b>
+          <p>Nadie más la conoce ni puede restablecerla. Tendrías que crear otra cuenta e importar de nuevo el Excel. Usa al menos ${MIN_MASTER} caracteres; una frase de varias palabras va muy bien.</p>
+          <label class="check"><input type="checkbox" id="l-ok" /> <span>Lo entiendo y la he guardado bien</span></label>
+        </div>` : ''}
+      <p class="err" id="l-err" role="alert" hidden></p>
+      <button class="primary-btn" id="l-go" type="submit">${create ? 'Crear cuenta' : 'Entrar'}</button>
+    </form>`;
+  view.querySelectorAll('[data-mode]').forEach((b) => b.addEventListener('click', () => { loginMode = b.dataset.mode; renderLogin(); }));
+  $('login-form').addEventListener('submit', (e) => {
+    e.preventDefault();
+    const fail = (text) => { $('l-err').hidden = false; $('l-err').textContent = text; };
+    const user = $('l-user').value, pass = $('l-pass').value;
+    if (!user.trim()) return fail('Escribe un usuario.');
+    if (create && pass.length < MIN_MASTER) return fail(`La clave maestra necesita al menos ${MIN_MASTER} caracteres.`);
+    if (create && pass !== $('l-pass2').value) return fail('Las dos claves maestras no coinciden.');
+    if (create && !$('l-ok').checked) return fail('Marca la casilla: sin la clave maestra no se pueden recuperar los datos.');
+    submitting($('l-go'), create ? 'Creando…' : 'Entrando…', () => (create ? Vault.create(user, pass) : Vault.login(user, pass)));
+  });
+}
+
+function renderLock(message = '') {
+  view.innerHTML = `
+    <section class="home-hero">
+      <span class="lock-badge">${icon('lock', 30)}</span>
+      <h1>Bloqueada</h1>
+      <p>${esc(message || 'Escribe tu clave maestra para ver tus claves.')}</p>
+    </section>
+    <form class="card login" id="lock-form">
+      <label class="field"><span>Usuario</span><input id="l-user" name="username" autocomplete="username" value="${esc(Vault.name)}" readonly /></label>
+      <label class="field"><span>Clave maestra</span><input id="l-pass" name="password" type="password" autocomplete="current-password" required /></label>
+      <p class="err" id="l-err" role="alert" hidden></p>
+      <button class="primary-btn" id="l-go" type="submit">Desbloquear</button>
+    </form>
+    <button type="button" class="link-btn" id="l-other">He olvidado la clave o quiero usar otra cuenta</button>`;
+  $('lock-form').addEventListener('submit', async (e) => {
+    e.preventDefault();
+    const ok = await submitting($('l-go'), 'Desbloqueando…', () => Vault.unlock($('l-pass').value));
+    if (ok) Vault.sync(); else $('l-pass')?.select();
+  });
+  $('l-other').addEventListener('click', confirmForget);
+  if (!document.body.classList.contains('booting') && matchMedia('(pointer: fine)').matches) $('l-pass').focus();
+}
+
+function lockNow(message) {
+  Vault.lock();
+  importing = null;
+  query = '';
+  closeSheet();
+  closeMenu();
+  $('toast').hidden = true;
+  $('file-open').value = '';
+  renderLock(message);
+}
+
+function confirmForget() {
+  const pending = Vault.pending;
+  confirmSheet({
+    title: 'Quitar la cuenta de este dispositivo',
+    text: `Se borra la copia cifrada de aquí. ${pending ? 'Ojo: hay cambios que todavía no han subido a la nube y se perderán.' : 'En la nube y en tus otros dispositivos sigue igual.'} Si has olvidado la clave maestra, crea después una cuenta con otro usuario y vuelve a importar el Excel.`,
+    ok: 'Quitar',
+    run: () => { Vault.forget(); loginMode = 'login'; show(); },
+  });
+}
+
+// ---------- Bloqueo por inactividad ----------
+// En el iPhone los temporizadores se paran en segundo plano: por eso se mira también la hora al volver.
+
+let lastUse = Date.now();
+function touch() { lastUse = Date.now(); }
+function checkIdle() {
+  if (Vault.open && Date.now() - lastUse >= IDLE_LOCK_MS) lockNow('Se ha bloqueado sola por no usarla.');
+}
+// Primero se comprueba y luego se apunta el uso: el toque que despierta la pantalla no evita el bloqueo.
+['pointerdown', 'keydown', 'input', 'wheel', 'touchmove'].forEach((type) =>
+  document.addEventListener(type, () => { checkIdle(); touch(); }, { capture: true, passive: true }));
+setInterval(checkIdle, 5000);
+document.addEventListener('visibilitychange', () => {
+  // Fuera de la vista no queda nada a la vista en el selector de apps
+  document.body.classList.toggle('away', document.hidden);
+  if (document.hidden) hideSecrets(); else checkIdle();
+});
+window.addEventListener('pageshow', checkIdle);
+
+// ---------- Lista ----------
+
+let query = '';
+
+function showList() {
+  view.innerHTML = `
+    <div class="list-head">
+      <input class="search" id="search" type="search" placeholder="Buscar" aria-label="Buscar" autocomplete="off" autocapitalize="none" autocorrect="off" spellcheck="false" enterkeyhint="search" />
+      <button type="button" class="round-btn" id="add" aria-label="Añadir clave" title="Añadir clave">${icon('plus')}</button>
+    </div>
+    <div id="list"></div>
+    <div class="home-actions"><button type="button" class="ghost-big" id="import">${icon('sheet', 20)}Importar Excel</button></div>
+    <p class="home-note" id="sync-note" role="status"></p>`;
+  $('search').value = query;
+  $('search').addEventListener('input', (e) => { query = e.target.value; drawList(); });
+  $('add').addEventListener('click', () => openEdit(null));
+  $('import').addEventListener('click', pickExcel);
+  $('list').addEventListener('click', onListClick);
+  $('sync-note').addEventListener('click', () => Vault.sync());
+  drawList();
+  drawStatus();
+}
+
+function drawList() {
+  const box = $('list');
+  if (!box) return;
+  const items = Vault.list();
+  const words = plain(query).split(/\s+/).filter(Boolean);
+  const found = items.filter((it) => words.every((w) => plain(`${it.n} ${it.u} ${it.g} ${it.l}`).includes(w))).sort(byName);
+  if (!found.length) {
+    box.innerHTML = `<p class="empty">${items.length ? 'Ninguna clave coincide con la búsqueda.' : 'Todavía no hay claves. Importa tu Excel o añade la primera con +.'}</p>`;
+    return;
+  }
+  const groups = new Map([['', []]]);
+  for (const it of found) { const g = it.g || ''; if (!groups.has(g)) groups.set(g, []); groups.get(g).push(it); }
+  const named = [...groups.keys()].filter(Boolean).sort((a, b) => a.localeCompare(b, 'es'));
+  box.innerHTML = ['', ...named].filter((g) => groups.get(g).length).map((g) => `
+    <section class="group">
+      <h2 class="label">${g ? esc(g) : 'Aplicaciones'} <span>${groups.get(g).length}</span></h2>
+      <div class="doc-list card">${groups.get(g).map((it) => `
+        <div class="doc-row" data-id="${esc(it.id)}">
+          <button type="button" class="doc-open" data-do="open"><span><b>${esc(it.n)}</b><small>${it.u ? esc(it.u) : 'Sin usuario'}</small></span></button>
+          ${webLink(it.l) ? `<a class="row-btn" href="${esc(webLink(it.l))}" target="_blank" rel="noopener noreferrer" aria-label="Abrir enlace de ${esc(it.n)}" title="Abrir enlace">${icon('open', 20)}</a>` : ''}
+          ${it.u ? `<button type="button" class="row-btn" data-do="user" aria-label="Copiar usuario de ${esc(it.n)}" title="Copiar usuario">${icon('user', 20)}</button>` : ''}
+          ${it.p ? `<button type="button" class="row-btn" data-do="pass" aria-label="Copiar contraseña de ${esc(it.n)}" title="Copiar contraseña">${icon('key', 20)}</button>` : ''}
+        </div>`).join('')}
+      </div>
+    </section>`).join('');
+}
+function onListClick(e) {
+  const b = e.target.closest('[data-do]');
+  const it = b && Vault.list().find((o) => o.id === b.closest('[data-id]').dataset.id);
+  if (!it) return;
+  if (b.dataset.do === 'user') copy(it.u, 'Usuario');
+  else if (b.dataset.do === 'pass') copy(it.p, 'Contraseña');
+  else openItem(it.id);
+}
+
+function statusText() {
+  const { state, error } = Vault.status;
+  if (state === 'sync') return 'Sincronizando…';
+  if (state === 'offline') return Vault.pending ? 'Sin conexión. Los cambios subirán cuando vuelva.' : 'Sin conexión. Ves la última copia guardada.';
+  if (state === 'error') return error;
+  return Vault.pending ? 'Hay cambios por subir.' : 'Cifrado y sincronizado.';
+}
+function drawStatus() {
+  const el = $('sync-note');
+  if (el) { el.textContent = statusText(); el.classList.toggle('bad', Vault.status.state === 'error'); }
+}
+
+Vault.onChange = (what) => {
+  if (what === 'locked') { // otra pestaña ha quitado o cambiado la cuenta
+    if (Vault.hasLocal && $('lock-form') && $('l-user').value === Vault.name) return;
+    lockNow();
+    if (!Vault.hasLocal) { loginMode = 'login'; renderLogin(); }
+    return;
+  }
+  if (what === 'items') drawList();
+  drawStatus();
+};
+
+async function change(edit, done) {
+  try { await Vault.change(edit); if (done) toast(done); return true; }
+  catch (err) { toast(Vault.errorText(err), { warn: true }); return false; }
+}
+
+// ---------- Ver una clave ----------
+
+function openItem(id) {
+  const it = Vault.list().find((o) => o.id === id);
+  if (!it) return;
+  const link = webLink(it.l);
+  const back = newSheet();
+  back.innerHTML = `
+    <div class="sheet" role="dialog" aria-modal="true" aria-label="${esc(it.n)}">
+      <h2 class="sheet-title">${esc(it.n)}</h2>
+      ${it.g ? `<p class="small muted">${esc(it.g)}</p>` : ''}
+      <div class="rows">
+        <div class="row"><div><small>Usuario</small><span class="val">${it.u ? esc(it.u) : '—'}</span></div>
+          ${it.u ? `<button type="button" class="row-btn" data-copy="u" aria-label="Copiar usuario" title="Copiar usuario">${icon('copy', 20)}</button>` : ''}</div>
+        <div class="row"><div><small>Contraseña</small><span class="val mono" id="secret" data-hidden="1">${it.p ? DOTS : '—'}</span></div>
+          ${it.p ? `<button type="button" class="row-btn" id="reveal" aria-label="Ver contraseña" title="Ver contraseña">${icon('eye', 20)}</button>
+          <button type="button" class="row-btn" data-copy="p" aria-label="Copiar contraseña" title="Copiar contraseña">${icon('copy', 20)}</button>` : ''}</div>
+        ${it.l ? `<div class="row"><div><small>Enlace</small><span class="val">${esc(it.l)}</span></div>
+          ${link ? `<a class="row-btn" href="${esc(link)}" target="_blank" rel="noopener noreferrer" aria-label="Abrir enlace" title="Abrir enlace">${icon('open', 20)}</a>` : ''}</div>` : ''}
+      </div>
+      <div class="action-list">
+        <button type="button" class="action" id="edit">${icon('edit', 20)}Editar</button>
+        <button type="button" class="action danger" id="del">${icon('trash', 20)}Borrar</button>
+        <button type="button" class="action" data-close>Cerrar</button>
+      </div>
+    </div>`;
+  back.querySelector('[data-close]').addEventListener('click', closeSheet);
+  back.querySelectorAll('[data-copy]').forEach((b) => b.addEventListener('click', () => copy(it[b.dataset.copy], b.dataset.copy === 'u' ? 'Usuario' : 'Contraseña')));
+  $('reveal')?.addEventListener('click', () => {
+    const el = $('secret');
+    if (!el.dataset.hidden) return hideSecrets();
+    delete el.dataset.hidden;
+    el.textContent = it.p;
+    $('reveal').innerHTML = icon('eyeOff', 20);
+    $('reveal').setAttribute('aria-label', 'Ocultar contraseña');
+    return undefined;
+  });
+  $('edit').addEventListener('click', () => openEdit(it));
+  $('del').addEventListener('click', () => confirmSheet({
+    title: `Borrar «${it.n}»`,
+    text: `Se borra en todos tus dispositivos y no se puede deshacer.${it.src ? ' Si sigue en el Excel, volverá a aparecer como nueva al importarlo.' : ''}`,
+    ok: 'Borrar',
+    run: () => change({ removes: [it.id] }, 'Clave borrada'),
+  }));
+}
+function hideSecrets() {
+  const el = $('secret');
+  if (el && !el.dataset.hidden) {
+    el.dataset.hidden = '1';
+    el.textContent = DOTS;
+    $('reveal').innerHTML = icon('eye', 20);
+    $('reveal').setAttribute('aria-label', 'Ver contraseña');
+  }
+  document.querySelectorAll('input.shown').forEach((i) => i.classList.remove('shown'));
+}
+
+// ---------- Añadir o editar ----------
+// La contraseña va en un campo de texto tapado por estilo, para que el navegador no ofrezca guardarla ni la corrija.
+
+function openEdit(it) {
+  const groups = [...new Set(Vault.list().map((o) => o.g).filter(Boolean))].sort();
+  const off = 'autocomplete="off" autocapitalize="none" autocorrect="off" spellcheck="false"';
+  const back = newSheet();
+  back.innerHTML = `
+    <form class="sheet" id="edit-form" role="dialog" aria-modal="true" aria-label="${it ? 'Editar clave' : 'Nueva clave'}">
+      <h2 class="sheet-title">${it ? 'Editar clave' : 'Nueva clave'}</h2>
+      <label class="field"><span>Aplicación</span><input id="e-n" value="${esc(it?.n)}" autocomplete="off" autocorrect="off" spellcheck="false" maxlength="200" required /></label>
+      <label class="field"><span>Usuario</span><input id="e-u" value="${esc(it?.u)}" ${off} maxlength="200" /></label>
+      <div class="field"><label for="e-p">Contraseña</label>
+        <div class="with-btn"><input id="e-p" class="secret-input" value="${esc(it?.p)}" ${off} maxlength="500" />
+        <button type="button" class="row-btn" id="e-eye" aria-label="Ver u ocultar la contraseña" title="Ver u ocultar">${icon('eye', 20)}</button></div></div>
+      <label class="field"><span>Enlace</span><input id="e-l" value="${esc(it?.l)}" type="text" inputmode="url" ${off} maxlength="1000" /></label>
+      <label class="field"><span>Grupo (vacío: ninguno)</span><input id="e-g" value="${esc(it?.g)}" list="e-groups" autocomplete="off" maxlength="80" /></label>
+      <datalist id="e-groups">${groups.map((g) => `<option value="${esc(g)}"></option>`).join('')}</datalist>
+      <p class="err" id="e-err" role="alert" hidden></p>
+      <div class="sheet-actions">
+        <button class="ghost-btn" type="button" data-close>Cancelar</button>
+        <button class="done-btn" type="submit">Guardar</button>
+      </div>
+    </form>`;
+  back.querySelector('[data-close]').addEventListener('click', closeSheet);
+  $('e-eye').addEventListener('click', () => $('e-p').classList.toggle('shown'));
+  $('edit-form').addEventListener('submit', async (e) => {
+    e.preventDefault();
+    const val = (id) => $(id).value.trim();
+    const next = { n: val('e-n'), u: val('e-u'), p: $('e-p').value, l: val('e-l'), g: val('e-g') };
+    if (!next.n) { $('e-err').hidden = false; $('e-err').textContent = 'Escribe el nombre de la aplicación.'; return; }
+    // Se parte de la versión actual, por si ha llegado un cambio de otro dispositivo mientras tanto
+    const now = it ? Vault.list().find((o) => o.id === it.id) || it : {};
+    const out = { ...now };
+    for (const f of ['n', 'u', 'p', 'l', 'g']) if (!it || next[f] !== (it[f] || '')) out[f] = next[f];
+    if (it?.src && next.g !== (it.g || '')) out.gx = true; // grupo corregido a mano: el Excel ya no lo cambia
+    closeSheet();
+    await change({ puts: [out] }, 'Guardado');
+  });
+  if (!it && matchMedia('(pointer: fine)').matches) $('e-n').focus();
+}
+
+// ---------- Importar el Excel ----------
+
+let importing = null; // { pl, parsed } mientras se enseña el resumen
+const FIELD = { p: 'contraseña', u: 'usuario', l: 'enlace', g: 'grupo' };
+
+function pickExcel() {
+  $('file-open').value = ''; // permite volver a elegir el mismo archivo
+  $('file-open').click();
+}
+$('file-open').addEventListener('change', async (e) => {
+  const file = e.target.files[0];
+  if (!file || !Vault.open) return;
+  touch();
+  let parsed;
+  try {
+    if (file.size > 10e6) throw new Error('xlsx');
+    parsed = Importer.parse(await Xlsx.read(await file.arrayBuffer()));
+  } catch (err) {
+    toast(err.message === 'old' ? 'Este dispositivo no puede leer Excel: hace falta iOS 16.4 o posterior.'
+      : 'No se ha podido leer. Tiene que ser un Excel .xlsx sin contraseña de apertura.', { warn: true });
+    return;
+  } finally { e.target.value = ''; }
+  if (!Vault.open) return;
+  if (!parsed.entries.some((o) => o.p)) {
+    toast('No hay claves en ese archivo: los nombres van en la columna B y las contraseñas en la C.', { warn: true });
+    return;
+  }
+  openImport(parsed);
+});
+
+function openImport(parsed) {
+  const items = Vault.list();
+  const pl = Importer.plan(items, parsed);
+  importing = pl;
+  const manual = items.filter((it) => !it.src && !pl.pairs.some(([, o]) => o.id === it.id)).length;
+  const who = (o) => `<b>${esc(o.n)}</b>${o.u ? `<small>${esc(o.u)}</small>` : ''}`;
+  const pick = (kind, it, on, extra) => `
+    <label class="pick"><input type="checkbox" data-kind="${kind}" value="${esc(it.id)}" ${on ? 'checked' : ''} /><span>${who(it)}${extra ? `<small>${extra}</small>` : ''}</span></label>`;
+  const fields = (c) => `Cambia: ${c.fields.map((f) => FIELD[f]).join(', ')}`;
+  const section = (title, note, body, count, all) => (count ? `
+    <section class="imp"><div class="imp-head"><h3>${title} <span>${count}</span></h3>${all && count > 1 ? `<button type="button" class="link-btn" data-all="${all}">Marcar todas</button>` : ''}</div>
+      ${note ? `<p class="small muted">${note}</p>` : ''}<div class="imp-list">${body}</div></section>` : '');
+  const groups = [...new Set(pl.fresh.map((o) => o.g).filter(Boolean))];
+  const nothing = !pl.fresh.length && !pl.changed.length && !pl.edited.length && !pl.missing.length;
+  const notes = [
+    pl.same ? `${plural(pl.same, 'clave sigue igual', 'claves siguen igual')}.` : '',
+    manual ? `${plural(manual, 'clave añadida a mano no se toca', 'claves añadidas a mano no se tocan')}.` : '',
+    parsed.unnamed.length ? `Sin nombre de aplicación, no se importan las filas ${parsed.unnamed.join(', ')}.` : '',
+    ...groups.map((g) => `En el grupo «${esc(g)}»: ${pl.fresh.filter((o) => o.g === g).map((o) => esc(o.n)).join(', ')}. Si alguna no es de ahí, cámbiala después al editarla: se respetará en las próximas importaciones.`),
+  ].filter(Boolean);
+  const back = newSheet();
+  back.innerHTML = `
+    <div class="sheet import-sheet" role="dialog" aria-modal="true" aria-label="Resumen de la importación">
+      <h2 class="sheet-title">${nothing ? 'Todo está al día' : 'Revisa antes de guardar'}</h2>
+      <div class="imp-body">
+        ${section('Nuevas', '', pl.fresh.map((o) => `<div class="pick"><span>${who(o)}</span></div>`).join(''), pl.fresh.length)}
+        ${section('Cambiadas en el Excel', 'Desmarca las que no quieras actualizar.', pl.changed.map((c) => pick('changed', c.it, true, fields(c))).join(''), pl.changed.length)}
+        ${section('Cambiadas por ti en la app', 'El Excel tiene otro valor. Se queda el tuyo; marca las que quieras dejar como en el Excel.', pl.edited.map((c) => pick('edited', c.it, false, fields(c))).join(''), pl.edited.length, 'edited')}
+        ${section('Ya no están en el Excel', 'Se conservan. Marca las que quieras borrar.', pl.missing.map((it) => pick('missing', it, false)).join(''), pl.missing.length, 'missing')}
+        ${notes.map((t) => `<p class="small muted">${t}</p>`).join('')}
+      </div>
+      <div class="sheet-actions">
+        ${nothing ? '' : '<button class="ghost-btn" type="button" data-close>Cancelar</button>'}
+        <button class="done-btn" type="button" id="imp-go">${nothing ? 'Listo' : 'Guardar'}</button>
+      </div>
+    </div>`;
+  const label = () => {
+    const n = back.querySelectorAll('[data-kind="missing"]:checked').length;
+    if (!nothing) $('imp-go').textContent = n ? `Guardar y borrar ${n}` : 'Guardar';
+  };
+  back.addEventListener('change', label);
+  back.querySelector('[data-close]')?.addEventListener('click', closeSheet);
+  back.querySelectorAll('[data-all]').forEach((b) => b.addEventListener('click', () => {
+    const boxes = [...back.querySelectorAll(`[data-kind="${b.dataset.all}"]`)];
+    const on = boxes.some((c) => !c.checked);
+    boxes.forEach((c) => { c.checked = on; });
+    b.textContent = on ? 'Desmarcar todas' : 'Marcar todas';
+    label();
+  }));
+  $('imp-go').addEventListener('click', async () => {
+    if (importing !== pl) return;
+    const take = Object.fromEntries(['changed', 'edited', 'missing'].map((k) =>
+      [k, new Set([...back.querySelectorAll(`[data-kind="${k}"]:checked`)].map((c) => c.value))]));
+    // Si mientras tanto ha llegado algo de otro dispositivo, se rehace el resumen con lo último
+    const fresh = Importer.plan(Vault.list(), parsed);
+    if (JSON.stringify(fresh) !== JSON.stringify(pl)) {
+      openImport(parsed);
+      toast('Ha llegado un cambio de otro dispositivo. Revisa otra vez el resumen.', { warn: true });
+      return;
+    }
+    const edit = Importer.apply(pl, take);
+    closeSheet();
+    if (edit.puts.length || edit.removes.length) await change(edit, 'Claves actualizadas');
+  });
+}
+
+// ---------- Menú ⋯ ----------
+
+const MENU = [
+  { label: 'Importar Excel', icon: 'sheet', open: true, run: () => pickExcel() },
+  { label: 'Bloquear ahora', icon: 'lock', open: true, run: () => lockNow() },
+  { label: 'Cuenta', icon: 'user', open: true, run: () => openAccountSheet() },
+  { label: 'Opciones de visualización', icon: 'palette', run: () => openDisplaySheet() },
+  { label: 'Instrucciones de uso', icon: 'help', run: () => openHelpSheet() },
+  { label: 'Información', icon: 'info', run: () => openInfoSheet() },
+];
+
+function openMenu() {
+  const menu = $('menu');
+  const items = MENU.filter((m) => !m.open || Vault.open);
+  menu.innerHTML = items.map((m, i) =>
+    `<button class="menu-item" role="menuitem" data-i="${i}">${icon(m.icon, 20)}<span>${m.label}</span></button>`).join('');
+  menu.querySelectorAll('.menu-item').forEach((b) => b.addEventListener('click', () => {
+    closeMenu();
+    items[b.dataset.i].run();
+  }));
+  const r = $('menu-btn').getBoundingClientRect();
+  menu.style.top = `${r.bottom + 6}px`;
+  menu.style.right = `${Math.max(8, window.innerWidth - r.right)}px`;
+  menu.hidden = false;
+  $('menu-btn').setAttribute('aria-expanded', 'true');
+}
+function closeMenu() {
+  $('menu').hidden = true;
+  $('menu-btn').setAttribute('aria-expanded', 'false');
+}
+$('menu-btn').addEventListener('click', (e) => {
+  e.stopPropagation();
+  if ($('menu').hidden) openMenu();
+  else closeMenu();
+});
+document.addEventListener('click', (e) => {
+  if (!$('menu').hidden && !e.target.closest('#menu')) closeMenu();
+});
+window.addEventListener('resize', closeMenu);
+
+function openAccountSheet() {
+  const back = newSheet(true);
+  back.innerHTML = `
+    <div class="sheet" role="dialog" aria-modal="true" aria-label="Cuenta">
+      <h2 class="sheet-title">Cuenta</h2>
+      <p class="small">Has entrado como <b>${esc(Vault.name)}</b>.</p>
+      <p class="small muted">Para ver tus claves en otro dispositivo, abre allí PassCTRL y entra con este usuario y tu clave maestra.</p>
+      <div class="action-list column">
+        <button type="button" class="action" id="acc-forget">Quitar de este dispositivo</button>
+        <button type="button" class="action danger" id="acc-delete">${icon('trash', 20)}Borrar la cuenta y las claves</button>
+        <button type="button" class="action" data-close>Cerrar</button>
+      </div>
+    </div>`;
+  back.querySelector('[data-close]').addEventListener('click', closeSheet);
+  $('acc-forget').addEventListener('click', confirmForget);
+  $('acc-delete').addEventListener('click', () => confirmSheet({
+    title: 'Borrar la cuenta y todas las claves',
+    text: 'Se borran de la nube y de este dispositivo, y no se puede deshacer. Tu Excel no se toca.',
+    ok: 'Borrar todo',
+    run: async () => {
+      try { await Vault.deleteAccount(); show(); toast('Cuenta borrada'); }
+      catch (err) { toast(Vault.errorText(err), { warn: true }); }
+    },
+  }));
+}
+
+// ---------- Instrucciones de uso ----------
+const HELP = [
+  { icon: 'user', title: 'Primeros pasos', items: [
+    '<b>Instálala en el móvil</b> para abrirla como una app más: en el iPhone o iPad, desde Safari, botón Compartir › <b>Añadir a pantalla de inicio</b>. En el Mac, desde Safari, Archivo › <b>Añadir al Dock</b>.',
+    'La primera vez, <b>Crear cuenta</b> con un usuario y una <b>clave maestra</b>. En los demás dispositivos, <b>Entrar</b> con los mismos datos.',
+    'La clave maestra <b>no se puede recuperar</b>. Si la olvidas, crea otra cuenta e importa de nuevo el Excel.',
+  ] },
+  { icon: 'sheet', title: 'Importar el Excel', items: [
+    'Pulsa <b>Importar Excel</b> cuantas veces quieras. Se lee en el dispositivo: el archivo no se sube a ningún sitio.',
+    'Formato: aplicación en la columna <b>B</b>, contraseña en la <b>C</b>, usuario en la <b>D</b> y enlace en la <b>F</b>. Una fila solo con un nombre acabado en dos puntos es el título de un grupo.',
+    'Antes de guardar verás las claves <b>nuevas</b>, las <b>cambiadas</b> y las que <b>ya no están</b>. Estas últimas se conservan salvo que las marques para borrar.',
+    'Si habías cambiado algo a mano en la app, no se pierde: el resumen te deja elegir.',
+  ] },
+  { icon: 'key', title: 'Ver y copiar', items: [
+    'En la lista, el icono de la persona copia el <b>usuario</b> y el de la llave copia la <b>contraseña</b>, sin mostrarla.',
+    'Toca una aplicación para <b>ver</b> la contraseña, abrir su enlace, <b>editarla</b> o <b>borrarla</b>.',
+    'Los códigos que van debajo de un título del Excel entran en ese <b>grupo</b>. Si alguno no es de ahí, cámbialo al editarlo y se respetará en las próximas importaciones.',
+  ] },
+  { icon: 'lock', title: 'Seguridad', items: [
+    'Todo se cifra con tu clave maestra <b>antes de salir del dispositivo</b>. El servidor solo guarda datos ilegibles.',
+    'Se bloquea sola a los <b>5 minutos</b> sin usarla y siempre al cerrarla. También con <b>⋯ › Bloquear ahora</b>.',
+    'Sin conexión puedes ver y editar; los cambios suben cuando vuelve.',
+  ] },
+];
+const helpOpen = new Set();
+function openHelpSheet() {
+  const back = newSheet();
+  back.innerHTML = `
+    <div class="sheet help-sheet" role="dialog" aria-modal="true" aria-label="Instrucciones de uso">
+      <h2 class="sheet-title">Instrucciones de uso</h2>
+      <p class="muted small">Toca cada apartado para ver cómo funciona.</p>
+      <div class="help-list">${HELP.map((h, i) => `
+        <details class="help-sec" data-h="${i}" ${helpOpen.has(i) ? 'open' : ''}>
+          <summary><span class="help-icon">${icon(h.icon, 20)}</span><b>${h.title}</b><span class="help-chev">${icon('chevron', 18)}</span></summary>
+          <ul>${h.items.map((t) => `<li>${t}</li>`).join('')}</ul>
+        </details>`).join('')}
+      </div>
+      <div class="sheet-actions"><button class="done-btn" type="button">Listo</button></div>
+    </div>`;
+  back.querySelector('.done-btn').addEventListener('click', closeSheet);
+  back.querySelectorAll('.help-sec').forEach((d) => d.addEventListener('toggle', () => {
+    const i = Number(d.dataset.h);
+    if (d.open) helpOpen.add(i); else helpOpen.delete(i);
+  }));
+}
+
+function openInfoSheet() {
+  const back = newSheet(true);
+  back.innerHTML = `
+    <div class="sheet" role="dialog" aria-modal="true" aria-label="Información">
+      <span class="install-logo">${logoSVG(56)}</span>
+      <h2 class="sheet-title">PassCTRL</h2>
+      <p class="small muted">Versión ${APP_VERSION} · by OmT Finance</p>
+      <p class="small">Las claves de tus aplicaciones, al día con tu Excel e iguales en todos tus dispositivos.</p>
+      <p class="small muted">Se cifran en tu dispositivo con tu clave maestra antes de subirse. Nadie más puede leerlas, y por eso la clave maestra no se puede recuperar.</p>
+      <div class="sheet-actions"><button type="button" class="done-btn" data-close>Cerrar</button></div>
+    </div>`;
+  back.querySelector('[data-close]').addEventListener('click', closeSheet);
+}
+
+// ---------- Hojas ----------
+
+function closeSheet() {
+  document.querySelector('.sheet-backdrop')?.remove();
+  importing = null;
+}
+function newSheet(center = false) {
+  const keep = importing;
+  closeSheet();
+  importing = keep;
+  const back = document.createElement('div');
+  back.className = `sheet-backdrop${center ? ' center' : ''}`;
+  document.body.append(back);
+  // Al tocar fuera se cierra, salvo si se perdería lo escrito o el resumen
+  back.addEventListener('click', (e) => { if (e.target === back && !back.querySelector('#edit-form, .import-sheet')) closeSheet(); });
+  return back;
+}
+document.addEventListener('keydown', (e) => { if (e.key === 'Escape') { closeMenu(); closeSheet(); } });
+
+function confirmSheet({ title, text, ok, run }) {
+  const back = newSheet(true);
+  back.innerHTML = `
+    <div class="sheet" role="alertdialog" aria-modal="true" aria-label="${esc(title)}">
+      <h2 class="sheet-title">${esc(title)}</h2>
+      <p class="small">${esc(text)}</p>
+      <div class="sheet-actions">
+        <button class="ghost-btn" type="button" data-close>Cancelar</button>
+        <button class="danger-btn" type="button" id="confirm-ok">${esc(ok)}</button>
+      </div>
+    </div>`;
+  back.querySelector('[data-close]').addEventListener('click', closeSheet);
+  $('confirm-ok').addEventListener('click', () => { closeSheet(); run(); });
+}
+
+// ---------- Opciones de visualización ----------
+
+const lightQuery = matchMedia('(prefers-color-scheme: light)');
+const display = { theme: 'auto', ...load(DISPLAY_KEY, {}) };
+
+function applyDisplay() {
+  const light = display.theme === 'light' || (display.theme !== 'dark' && lightQuery.matches);
+  document.documentElement.dataset.theme = light ? 'light' : 'dark';
+  document.querySelector('meta[name="theme-color"]').setAttribute('content', light ? '#f2f2f7' : '#000000');
+}
+lightQuery.addEventListener('change', applyDisplay);
+
+function openDisplaySheet() {
+  const back = newSheet();
+  const draw = () => {
+    back.innerHTML = `
+      <div class="sheet" role="dialog" aria-modal="true" aria-label="Opciones de visualización">
+        <h2 class="sheet-title">Opciones de visualización</h2>
+        <p class="opt-label">Modo</p>
+        <div class="seg" role="group" aria-label="Modo">
+          ${[['dark', 'Oscuro'], ['light', 'Claro'], ['auto', 'Automático']].map(([v, l]) =>
+            `<button type="button" data-theme-opt="${v}" class="${display.theme === v ? 'on' : ''}" aria-pressed="${display.theme === v}">${l}</button>`).join('')}
+        </div>
+        <p class="muted small">${display.theme === 'auto' ? 'Sigue el modo claro u oscuro del sistema.' : '&nbsp;'}</p>
+        <div class="sheet-actions"><button class="done-btn" type="button">Listo</button></div>
+      </div>`;
+    back.querySelectorAll('[data-theme-opt]').forEach((b) => b.addEventListener('click', () => {
+      display.theme = b.dataset.themeOpt;
+      save(DISPLAY_KEY, display);
+      applyDisplay();
+      draw();
+    }));
+    back.querySelector('.done-btn').addEventListener('click', closeSheet);
+  };
+  draw();
+}
+
+// ---------- Aviso breve ----------
+
+let toastTimer = 0;
+function toast(text, { warn = false } = {}) {
+  const el = $('toast');
+  el.textContent = text;
+  el.classList.toggle('warn', warn);
+  el.hidden = false;
+  clearTimeout(toastTimer);
+  toastTimer = setTimeout(() => { el.hidden = true; }, warn ? 6000 : 2200);
+}
+
+// ---------- Pantalla de inicio ----------
+// Sin botón Entrar: se pasa sola a la app con la transición de cristal, como en las demás apps.
+// La espera acaba cuando el brillo ha recorrido el icono una vez: si se cambian los tiempos de .lg-shine en
+// styles.css, cambiarlos aquí.
+const SHINE_DELAY_MS = 600, SHINE_CYCLE_MS = 2400;
+const SPLASH_HOLD_MS = SHINE_DELAY_MS + SHINE_CYCLE_MS * 0.41 + 100;
+const SPLASH_OUT_MS = 700;
+function enterApp() {
+  const body = document.body;
+  if (!$('splash') || body.classList.contains('entering')) return;
+  body.classList.add('entering');
+  setTimeout(() => {
+    $('splash').remove();
+    body.classList.remove('booting', 'entering');
+    maybeShowInstallHint();
+  }, SPLASH_OUT_MS);
+}
+setTimeout(enterApp, SPLASH_HOLD_MS);
+
+// ---------- Aviso: añadir a la pantalla de inicio (solo móvil y tablet) ----------
+
+const ua = navigator.userAgent;
+const isIOS = /iPhone|iPad|iPod/.test(ua) || (/Macintosh/.test(ua) && navigator.maxTouchPoints > 1);
+const isAndroid = /Android/.test(ua);
+const isStandalone = () => matchMedia('(display-mode: standalone)').matches || navigator.standalone === true;
+const HINT_ICONS = {
+  share: '<path d="M12 3.5v11M8 7.5l4-4 4 4"/><path d="M7 10.5H6a1.5 1.5 0 0 0-1.5 1.5v7A1.5 1.5 0 0 0 6 20.5h12a1.5 1.5 0 0 0 1.5-1.5v-7a1.5 1.5 0 0 0-1.5-1.5h-1"/>',
+  more: '<circle cx="12" cy="5.5" r="1.5" fill="currentColor"/><circle cx="12" cy="12" r="1.5" fill="currentColor"/><circle cx="12" cy="18.5" r="1.5" fill="currentColor"/>',
+  add: '<rect x="4" y="4" width="16" height="16" rx="3.5"/><path d="M12 8.5v7M8.5 12h7"/>',
+  check: '<path d="M5 12.5l4.5 4.5L19 7.5"/>',
+};
+const hintIcon = (name) =>
+  `<svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${HINT_ICONS[name]}</svg>`;
+
+function maybeShowInstallHint() {
+  if (!(isIOS || isAndroid) || isStandalone() || load(INSTALL_HINT_KEY, null) === 'off') return;
+  const steps = isIOS
+    ? [
+        ['share', 'Pulsa el botón <b>Compartir</b> de Safari (abajo en el iPhone, arriba en el iPad).'],
+        ['add', 'Desliza hacia abajo y elige <b>Añadir a pantalla de inicio</b>.'],
+        ['check', 'Pulsa <b>Añadir</b> y abre PassCTRL desde el icono nuevo.'],
+      ]
+    : [
+        ['more', 'Pulsa el menú <b>⋮</b> de Chrome, arriba a la derecha.'],
+        ['add', 'Elige <b>Añadir a pantalla de inicio</b> o <b>Instalar aplicación</b>.'],
+        ['check', 'Confirma con <b>Instalar</b> y abre PassCTRL desde el icono nuevo.'],
+      ];
+  const back = newSheet(true);
+  back.innerHTML = `
+    <div class="sheet install-sheet" role="dialog" aria-modal="true" aria-labelledby="install-title">
+      <span class="install-logo">${logoSVG(56)}</span>
+      <h2 class="sheet-title" id="install-title">Añade PassCTRL a tu pantalla de inicio</h2>
+      <p class="muted small">Así la abrirás como una app más, a pantalla completa y con un solo toque.</p>
+      <ol class="install-steps">
+        ${steps.map(([ic, text]) => `<li><span class="step-icon">${hintIcon(ic)}</span><span>${text}</span></li>`).join('')}
+      </ol>
+      <div class="install-footer">
+        <label class="no-more"><input type="checkbox" id="install-no-more" /> No mostrar más</label>
+        <button class="done-btn" type="button" id="install-ok">Aceptar</button>
+      </div>
+    </div>`;
+  back.querySelector('#install-ok').addEventListener('click', () => {
+    if (back.querySelector('#install-no-more').checked) save(INSTALL_HINT_KEY, 'off');
+    closeSheet();
+  });
+}
+
+// ---------- Sin zoom (Safari en iOS ignora user-scalable=no) ----------
+document.addEventListener('gesturestart', (e) => e.preventDefault());
+
+// ---------- Sincronizar al volver, al recuperar la conexión y cada minuto con la app a la vista ----------
+window.addEventListener('online', () => Vault.sync());
+document.addEventListener('visibilitychange', () => { if (!document.hidden) Vault.sync(); });
+setInterval(() => { if (!document.hidden) Vault.sync(); }, 60 * 1000);
+
+// ---------- Service worker ----------
+if ('serviceWorker' in navigator) navigator.serviceWorker.register('sw.js').catch(() => {});
+
+applyDisplay();
+show();

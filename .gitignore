@@ -1,0 +1,9 @@
+.DS_Store
+.vercel
+.env*
+node_modules
+*.xlsx
+*.xls
+*.csv
+.claude
+dev-preview.html
