@@ -1,18 +1,28 @@
 # PassCTRL
 
-Versión 0.2.0 · by OmT Finance
+Versión 0.3.0 · by OmT Finance
 
 App web (PWA) con las claves de las aplicaciones del trabajo. Lee el mismo Excel cada vez que se vuelve a cargar y actualiza las claves. Mismo estilo que las demás apps de OmT Finance (Apple, claro/oscuro), en gris acero.
 
 ## Funciones
 
 - Lista con buscador: copiar usuario, copiar contraseña, abrir enlace; al tocar una aplicación se ve el detalle, con la contraseña a la vista.
-- Perfiles (Trabajo, Personal…) con la misma clave maestra: cada uno con sus claves y su Excel.
+- Perfiles (Trabajo, Personal…) con la misma clave maestra: cada uno con sus claves y su archivo.
+- Se abre sola con Face ID / Touch ID, y también en cuanto el llavero rellena la clave maestra.
+- Al editar, el grupo se elige de los ya creados o se crea uno nuevo.
 - Alta, edición y borrado a mano (con confirmación).
-- Importar el `.xlsx` cuantas veces se quiera, con un resumen previo que nunca enseña contraseñas.
+- Importar un Excel, un CSV o un texto cuantas veces se quiera, con un resumen previo que nunca enseña contraseñas.
 - Cifrado en el dispositivo y sincronización entre dispositivos. Bloqueo a los 5 minutos sin uso y al cerrar.
 
-## Excel
+## Otros archivos
+
+`Importer.fromSheet` y `Importer.fromText` pasan cualquier formato a las columnas del Excel del trabajo (y G = grupo):
+
+- **Con títulos de columna** (Excel, CSV con `,` `;` `|` o tabulador): se reconocen en español e inglés; valen las exportaciones de Contraseñas de Apple, Chrome, Firefox, Bitwarden…
+- **Texto con etiquetas**: nombre en una línea y debajo `Usuario: …`, `Contraseña: …`, `Web: …`, `Grupo: …`.
+- **Tabla sin títulos**: si no se puede saber si va antes el usuario o la contraseña, la app lo pregunta. Una fila con columnas de más (el separador dentro de una clave) no se importa y se avisa.
+
+## Excel del trabajo
 
 Se lee en el dispositivo (`xlsx.js`), la primera hoja visible, sin cabecera:
 
@@ -36,6 +46,7 @@ Son entradas `{ id, pf: 1, n }` dentro del bloque cifrado; cada clave lleva su p
 - Usuario + clave maestra → PBKDF2-SHA-256 (600.000 vueltas, sal = usuario) → HKDF → dos claves independientes: `auth`, para identificarse, y la de AES-GCM, no extraíble, que no sale del dispositivo.
 - El servidor guarda el SHA-256 del usuario, el SHA-256 de `auth`, un bloque cifrado y su número de revisión. En `localStorage` hay el mismo bloque cifrado y el nombre de usuario. La clave maestra y las claves derivadas solo están en memoria mientras está desbloqueada.
 - Sin la clave maestra no hay recuperación: se crea otra cuenta y se vuelve a importar el Excel.
+- **Face ID / Touch ID** (por dispositivo, `passctrl:face`): llave de acceso del sistema con la extensión PRF de WebAuthn. El valor que da, solo tras reconocer al dueño, cifra una copia local del secreto derivado; no es un simple bloqueo de pantalla y no llega nada al servidor. Necesita iOS 18 / macOS 15; si no, se entra con la clave maestra.
 - `api/vault.js`: cada operación exige `auth`; escritura atómica condicionada a la revisión; sin CORS; 20 accesos fallidos por IP cada 15 minutos; 5 cuentas nuevas por IP al día.
 - CSP estricta en `vercel.json` (ni código ni estilos en línea, solo se conecta a su servidor). Sin analítica, a diferencia de las demás apps.
 - Los enlaces solo se abren si son `http(s)`.

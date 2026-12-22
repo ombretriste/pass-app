@@ -1,9 +1,10 @@
 'use strict';
 
 // Versión de la app (se ve en la pantalla de inicio). Arreglos y ajustes: 0.1.x; novedades: 0.x.0.
-const APP_VERSION = '0.2.0';
+const APP_VERSION = '0.3.0';
 const DISPLAY_KEY = 'passctrl:display';
 const PROFILE_KEY = 'passctrl:profile'; // perfil a la vista en este dispositivo (solo su id)
+const FACE_HINT_KEY = 'passctrl:faceHint'; // 'off' = no volver a ofrecer Face ID al entrar
 const INSTALL_HINT_KEY = 'passctrl:installHint';
 const IDLE_LOCK_MS = 5 * 60 * 1000; // se bloquea sola tras este tiempo sin usarla
 const MIN_MASTER = 12;
@@ -12,8 +13,8 @@ const ICONS = {
   key: '<circle cx="8" cy="16" r="4.2"/><path d="M11 13l8.5-8.5M16 8l3 3M13.5 10.5l2 2"/>',
   user: '<circle cx="12" cy="8.5" r="3.8"/><path d="M4.5 20c.8-4 3.9-6 7.5-6s6.7 2 7.5 6"/>',
   copy: '<rect x="8.5" y="8.5" width="11.5" height="11.5" rx="2.5"/><path d="M15.5 8.5V6A2.5 2.5 0 0 0 13 3.5H6A2.5 2.5 0 0 0 3.5 6v7A2.5 2.5 0 0 0 6 15.5h2.5"/>',
-  eye: '<path d="M2.5 12S6 5.5 12 5.5 21.5 12 21.5 12 18 18.5 12 18.5 2.5 12 2.5 12z"/><circle cx="12" cy="12" r="3"/>',
   open: '<path d="M14 4.5h5.5V10M19.5 4.5L11 13"/><path d="M18 14v4.5a1.5 1.5 0 0 1-1.5 1.5h-11A1.5 1.5 0 0 1 4 18.5v-11A1.5 1.5 0 0 1 5.5 6H10"/>',
+  face: '<path d="M4 8.5V6.5A2.5 2.5 0 0 1 6.5 4h2M15.5 4h2A2.5 2.5 0 0 1 20 6.5v2M20 15.5v2a2.5 2.5 0 0 1-2.5 2.5h-2M8.5 20h-2A2.5 2.5 0 0 1 4 17.5v-2"/><path d="M9 9v1.4M15 9v1.4M12.2 9v3.6h-1M9 15.2c1.8 1.4 4.2 1.4 6 0"/>',
   plus: '<path d="M12 5v14M5 12h14"/>',
   edit: '<path d="M4.5 19.5l1-4L16 5a2.1 2.1 0 0 1 3 3L8.5 18.5z"/>',
   trash: '<path d="M4.5 7h15M9.5 7V4.5h5V7M6.5 7l1 13h9l1-13"/>',
@@ -66,6 +67,9 @@ document.getElementById('app-version').textContent = `Versión ${APP_VERSION}`;
 
 // ---------- Utilidades ----------
 
+const ua = navigator.userAgent;
+const isIOS = /iPhone|iPad|iPod/.test(ua) || (/Macintosh/.test(ua) && navigator.maxTouchPoints > 1);
+const isAndroid = /Android/.test(ua);
 const $ = (id) => document.getElementById(id);
 const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 const load = (key, fallback) => { try { return JSON.parse(localStorage.getItem(key)) ?? fallback; } catch (_) { return fallback; } };
@@ -89,6 +93,100 @@ async function copy(text, what) {
   } catch (_) { toast('No se ha podido copiar. Tócala en la lista y cópiala a mano.', { warn: true }); }
 }
 
+// ---------- Face ID / Touch ID ----------
+// Se ofrece la primera vez que se entra con la clave maestra; desde entonces, la app lo pide sola al abrirse.
+
+const faceName = () => (isIOS ? 'Face ID' : /Macintosh/.test(ua) ? 'Touch ID' : 'la huella o la cara');
+const faceReady = (async () => {
+  if (!window.PublicKeyCredential || !navigator.credentials?.create) return false;
+  const [mine, can] = await Promise.all([
+    PublicKeyCredential.isUserVerifyingPlatformAuthenticatorAvailable(),
+    PublicKeyCredential.getClientCapabilities?.() || {},
+  ]);
+  return mine && can['extension:prf'] !== false; // hace falta para descifrar, no solo para reconocer (iOS 18, macOS 15)
+})().catch(() => false);
+
+const face = { busy: false, ended: 0 };
+// `auto`: la pide la app sin que se haya tocado nada. Si el sistema no deja o se cancela, queda el botón.
+async function tryFace(auto) {
+  if (face.busy || document.hidden || Vault.open || !Vault.hasFace || !$('lock-form')) return;
+  if (auto && Date.now() - face.ended < 1500) return; // la propia ventana de Face ID oculta y enseña la página
+  face.busy = true;
+  try {
+    await Vault.unlockFace();
+    touch();
+    if (!$('lock-form')) return;
+    showList();
+    Vault.sync();
+  } catch (_) {
+    if (Vault.open || !$('lock-form')) return;
+    if (!Vault.hasFace) renderLock(`${faceName()} ya no sirve para abrir esta copia. Entra con tu clave maestra y actívalo otra vez.`);
+    else if (!auto) {
+      $('l-err').textContent = `No se ha podido abrir con ${faceName()}. Prueba otra vez o usa tu clave maestra.`;
+      $('l-err').hidden = false;
+    }
+  } finally { face.busy = false; face.ended = Date.now(); }
+}
+
+async function offerFace() {
+  if (Vault.hasFace || load(FACE_HINT_KEY, null) === 'off' || !await faceReady) return;
+  if (Vault.open && !document.querySelector('.sheet-backdrop')) openFaceSheet(true);
+}
+
+function openFaceSheet(offer = false) {
+  const on = Vault.hasFace, name = faceName();
+  const back = newSheet(true);
+  back.innerHTML = `
+    <div class="sheet" role="dialog" aria-modal="true" aria-label="${name}">
+      <span class="lock-badge">${icon('face', 30)}</span>
+      <h2 class="sheet-title">${on ? `Se abre con ${name}` : `Abrir con ${name}`}</h2>
+      <p class="small muted">${on ? `La app lo pide sola al abrirse en este dispositivo. Si lo desactivas, entrarás con la clave maestra.`
+        : `La app se abrirá sola con ${name} en este dispositivo, sin escribir la clave maestra. Guárdala igualmente: la necesitas para entrar en otros dispositivos.`}</p>
+      <p class="err" id="face-err" role="alert" hidden></p>
+      <div class="sheet-actions">
+        <button class="ghost-btn" type="button" id="face-no">${offer ? 'Ahora no' : 'Cerrar'}</button>
+        <button class="done-btn" type="button" id="face-go">${on ? 'Desactivar' : 'Activar'}</button>
+      </div>
+    </div>`;
+  $('face-no').addEventListener('click', () => { if (offer) save(FACE_HINT_KEY, 'off'); closeSheet(); });
+  $('face-go').addEventListener('click', async () => {
+    if (on) { Vault.faceOff(); save(FACE_HINT_KEY, 'off'); closeSheet(); toast(`Ya no se abre con ${name}`); return; }
+    $('face-go').disabled = true;
+    face.busy = true;
+    try {
+      await Vault.faceEnable();
+      save(FACE_HINT_KEY, null);
+      closeSheet();
+      toast(`Lista para abrir con ${name}`);
+    } catch (err) {
+      const el = $('face-err');
+      if (!el) return;
+      const never = err.message === 'no-prf' || err.name === 'NotSupportedError';
+      if (never) save(FACE_HINT_KEY, 'off');
+      el.textContent = never ? 'Este dispositivo no permite abrir así los datos cifrados: hace falta iOS 18, macOS 15 o posterior.'
+        : 'No se ha activado. Comprueba que el llavero de iCloud está encendido y vuelve a intentarlo.';
+      el.hidden = false;
+      $('face-go').disabled = false;
+    } finally { face.busy = false; face.ended = Date.now(); }
+  });
+}
+
+// Si el llavero rellena la clave maestra (o se pega), se entra sin tener que pulsar el botón
+function goWhenFilled() {
+  const pass = $('l-pass'), user = $('l-user'), go = $('l-go');
+  let size = 0, timer = 0;
+  const filled = () => ['autofill', '-webkit-autofill'].some((c) => { try { return pass.matches(`:${c}`); } catch (_) { return false; } });
+  const look = () => {
+    const jump = pass.value.length - size;
+    size = pass.value.length;
+    if (!pass.value || (jump < 6 && !(jump > 0 && filled()))) return;
+    clearTimeout(timer);
+    timer = setTimeout(() => { if (pass.isConnected && !go.disabled && pass.value && user.value.trim()) go.click(); }, 250); // que llegue también el usuario
+  };
+  pass.addEventListener('input', look);
+  pass.addEventListener('change', look);
+}
+
 // ---------- Entrar, crear la cuenta y desbloquear ----------
 
 const view = $('view');
@@ -110,6 +208,7 @@ async function submitting(button, busyText, work) {
     await work();
     touch();
     showList();
+    offerFace();
     return true;
   } catch (e) {
     err.textContent = Vault.errorText(e);
@@ -145,8 +244,10 @@ function renderLogin() {
       <button class="primary-btn" id="l-go" type="submit">${create ? 'Crear cuenta' : 'Entrar'}</button>
     </form>`;
   view.querySelectorAll('[data-mode]').forEach((b) => b.addEventListener('click', () => { loginMode = b.dataset.mode; renderLogin(); }));
+  if (!create) goWhenFilled();
   $('login-form').addEventListener('submit', (e) => {
     e.preventDefault();
+    if ($('l-go').disabled) return undefined;
     const fail = (text) => { $('l-err').hidden = false; $('l-err').textContent = text; };
     const user = $('l-user').value, pass = $('l-pass').value;
     if (!user.trim()) return fail('Escribe un usuario.');
@@ -158,26 +259,32 @@ function renderLogin() {
 }
 
 function renderLock(message = '') {
+  const withFace = Vault.hasFace;
   view.innerHTML = `
     <section class="home-hero">
       <span class="lock-badge">${icon('lock', 30)}</span>
       <h1>Bloqueada</h1>
-      <p>${esc(message || 'Escribe tu clave maestra para ver tus claves.')}</p>
+      <p>${esc(message || (withFace ? `Ábrela con ${faceName()} o con tu clave maestra.` : 'Escribe tu clave maestra para ver tus claves.'))}</p>
     </section>
+    ${withFace ? `<div class="login bare"><button type="button" class="primary-btn" id="l-face">${icon('face')}Abrir con ${faceName()}</button></div>` : ''}
     <form class="card login" id="lock-form">
       <label class="field"><span>Usuario</span><input id="l-user" name="username" autocomplete="username" value="${esc(Vault.name)}" readonly /></label>
       <label class="field"><span>Clave maestra</span><input id="l-pass" name="password" type="password" autocomplete="current-password" required /></label>
       <p class="err" id="l-err" role="alert" hidden></p>
-      <button class="primary-btn" id="l-go" type="submit">Desbloquear</button>
+      <button class="${withFace ? 'ghost-big' : 'primary-btn'}" id="l-go" type="submit">Desbloquear</button>
     </form>
     <button type="button" class="link-btn" id="l-other">He olvidado la clave o quiero usar otra cuenta</button>`;
   $('lock-form').addEventListener('submit', async (e) => {
     e.preventDefault();
+    if ($('l-go').disabled) return;
+    Vault.cancelFace();
     const ok = await submitting($('l-go'), 'Desbloqueando…', () => Vault.unlock($('l-pass').value));
     if (ok) Vault.sync(); else $('l-pass')?.select();
   });
   $('l-other').addEventListener('click', confirmForget);
-  if (!document.body.classList.contains('booting') && matchMedia('(pointer: fine)').matches) $('l-pass').focus();
+  $('l-face')?.addEventListener('click', () => { $('l-err').hidden = true; tryFace(false); });
+  goWhenFilled();
+  if (!withFace && !document.body.classList.contains('booting') && matchMedia('(pointer: fine)').matches) $('l-pass').focus();
 }
 
 function lockNow(message) {
@@ -197,7 +304,7 @@ function confirmForget() {
     title: 'Quitar la cuenta de este dispositivo',
     text: `Se borra la copia cifrada de aquí. ${pending ? 'Ojo: hay cambios que todavía no han subido a la nube y se perderán.' : 'En la nube y en tus otros dispositivos sigue igual.'} Si has olvidado la clave maestra, crea después una cuenta con otro usuario y vuelve a importar el Excel.`,
     ok: 'Quitar',
-    run: () => { Vault.forget(); loginMode = 'login'; show(); },
+    run: () => { Vault.forget(); save(FACE_HINT_KEY, null); loginMode = 'login'; show(); },
   });
 }
 
@@ -207,19 +314,20 @@ function confirmForget() {
 let lastUse = Date.now();
 function touch() { lastUse = Date.now(); }
 function checkIdle() {
-  if (Vault.open && Date.now() - lastUse >= IDLE_LOCK_MS) lockNow('Se ha bloqueado sola por no usarla.');
+  if (!Vault.open || Date.now() - lastUse < IDLE_LOCK_MS) return false;
+  lockNow('Se ha bloqueado sola por no usarla.');
+  return true;
 }
 // Primero se comprueba y luego se apunta el uso: el toque que despierta la pantalla no evita el bloqueo.
 ['pointerdown', 'keydown', 'input', 'wheel', 'touchmove'].forEach((type) =>
-  document.addEventListener(type, () => { checkIdle(); touch(); }, { capture: true, passive: true }));
+  document.addEventListener(type, () => { if (checkIdle()) tryFace(true); touch(); }, { capture: true, passive: true }));
 setInterval(checkIdle, 5000);
 document.addEventListener('visibilitychange', () => {
   // Fuera de la vista no queda nada a la vista en el selector de apps
   document.body.classList.toggle('away', document.hidden);
-  if (document.hidden) document.querySelectorAll('input.shown').forEach((i) => i.classList.remove('shown'));
-  else checkIdle();
+  if (!document.hidden) { checkIdle(); tryFace(true); }
 });
-window.addEventListener('pageshow', checkIdle);
+window.addEventListener('pageshow', () => { if (checkIdle()) tryFace(true); });
 
 // ---------- Lista ----------
 
@@ -249,7 +357,7 @@ function showList() {
       <button type="button" class="round-btn" id="add" aria-label="Añadir clave" title="Añadir clave">${icon('plus')}</button>
     </div>
     <div id="list"></div>
-    <div class="home-actions"><button type="button" class="ghost-big" id="import">${icon('sheet', 20)}Importar Excel</button></div>
+    <div class="home-actions"><button type="button" class="ghost-big" id="import">${icon('sheet', 20)}Importar claves</button></div>
     <p class="home-note" id="sync-note" role="status"></p>`;
   $('search').value = query;
   $('search').addEventListener('input', (e) => { query = e.target.value; drawList(); });
@@ -272,7 +380,7 @@ function drawList() {
   if (!found.length) {
     const others = words.length ? Vault.profiles().filter((p) => hits.some((it) => Vault.profileOf(it) === p.id)).map((p) => `«${esc(p.n)}»`) : [];
     box.innerHTML = `<p class="empty">${words.length ? `Ninguna clave de este perfil coincide con la búsqueda.${others.length ? ` Sí hay en ${others.join(', ')}.` : ''}`
-      : 'Todavía no hay claves en este perfil. Importa un Excel o añade la primera con +.'}</p>`;
+      : 'Todavía no hay claves en este perfil. Importa un archivo o añade la primera con +.'}</p>`;
     return;
   }
   const groups = new Map([['', []]]);
@@ -358,19 +466,19 @@ function openItem(id) {
   $('edit').addEventListener('click', () => openEdit(it));
   $('del').addEventListener('click', () => confirmSheet({
     title: `Borrar «${it.n}»`,
-    text: `Se borra en todos tus dispositivos y no se puede deshacer.${it.src ? ' Si sigue en el Excel, volverá a aparecer como nueva al importarlo.' : ''}`,
+    text: `Se borra en todos tus dispositivos y no se puede deshacer.${it.src ? ' Si sigue en tu archivo, volverá a aparecer como nueva al importarlo.' : ''}`,
     ok: 'Borrar',
     run: () => change({ removes: [it.id] }, 'Clave borrada'),
   }));
 }
 
 // ---------- Añadir o editar ----------
-// La contraseña va en un campo de texto tapado por estilo, para que el navegador no ofrezca guardarla ni la corrija.
+// La contraseña va a la vista, en un campo de texto normal: así el navegador no ofrece guardarla ni la corrige.
 
 function openEdit(it) {
   const all = Vault.profiles();
   const mine = it ? Vault.profileOf(it) : current().id;
-  const groups = [...new Set(Vault.list().filter((o) => Vault.profileOf(o) === mine).map((o) => o.g).filter(Boolean))].sort();
+  const groupsIn = (id) => [...new Set(Vault.list().filter((o) => Vault.profileOf(o) === id).map((o) => o.g).filter(Boolean))].sort((a, b) => a.localeCompare(b, 'es'));
   const off = 'autocomplete="off" autocapitalize="none" autocorrect="off" spellcheck="false"';
   const back = newSheet();
   back.innerHTML = `
@@ -379,11 +487,10 @@ function openEdit(it) {
       <label class="field"><span>Aplicación</span><input id="e-n" value="${esc(it?.n)}" autocomplete="off" autocorrect="off" spellcheck="false" maxlength="200" required /></label>
       <label class="field"><span>Usuario</span><input id="e-u" value="${esc(it?.u)}" ${off} maxlength="200" /></label>
       <div class="field"><label for="e-p">Contraseña</label>
-        <div class="with-btn"><input id="e-p" class="secret-input" value="${esc(it?.p)}" ${off} maxlength="500" />
-        <button type="button" class="row-btn" id="e-eye" aria-label="Ver u ocultar la contraseña" title="Ver u ocultar">${icon('eye', 20)}</button></div></div>
+        <input id="e-p" class="secret-input" value="${esc(it?.p)}" ${off} maxlength="500" /></div>
       <label class="field"><span>Enlace</span><input id="e-l" value="${esc(it?.l)}" type="text" inputmode="url" ${off} maxlength="1000" /></label>
-      <label class="field"><span>Grupo (vacío: ninguno)</span><input id="e-g" value="${esc(it?.g)}" list="e-groups" autocomplete="off" maxlength="80" /></label>
-      <datalist id="e-groups">${groups.map((g) => `<option value="${esc(g)}"></option>`).join('')}</datalist>
+      <label class="field"><span>Grupo</span><select id="e-g"></select></label>
+      <label class="field" id="e-new" hidden><span>Nombre del grupo nuevo</span><input id="e-g2" autocomplete="off" autocorrect="off" spellcheck="false" maxlength="80" /></label>
       ${all.length > 1 ? `<label class="field"><span>Perfil</span><select id="e-w">${all.map((p) => `<option value="${esc(p.id)}" ${p.id === mine ? 'selected' : ''}>${esc(p.n)}</option>`).join('')}</select></label>` : ''}
       <p class="err" id="e-err" role="alert" hidden></p>
       <div class="sheet-actions">
@@ -392,12 +499,24 @@ function openEdit(it) {
       </div>
     </form>`;
   back.querySelector('[data-close]').addEventListener('click', closeSheet);
-  $('e-eye').addEventListener('click', () => $('e-p').classList.toggle('shown'));
+  // Los grupos ya creados en el perfil elegido y, al final, crear uno
+  const isNew = () => !!$('e-g').selectedOptions[0]?.dataset.new;
+  const fillGroups = (id, chosen) => {
+    const names = groupsIn(id);
+    if (chosen && !names.includes(chosen)) names.push(chosen);
+    $('e-g').innerHTML = `<option value="">Ninguno</option>${names.map((g) => `<option value="${esc(g)}" ${g === chosen ? 'selected' : ''}>${esc(g)}</option>`).join('')}<option value="" data-new="1">Crear grupo nuevo…</option>`;
+  };
+  fillGroups(mine, it?.g || '');
+  $('e-g').addEventListener('change', () => { $('e-new').hidden = !isNew(); if (isNew()) $('e-g2').focus(); });
+  $('e-w')?.addEventListener('change', () => { if (!isNew()) fillGroups($('e-w').value, $('e-g').value); });
   $('edit-form').addEventListener('submit', async (e) => {
     e.preventDefault();
     const val = (id) => $(id).value.trim();
-    const next = { n: val('e-n'), u: val('e-u'), p: $('e-p').value, l: val('e-l'), g: val('e-g') };
+    const next = { n: val('e-n'), u: val('e-u'), p: $('e-p').value, l: val('e-l'), g: isNew() ? val('e-g2').replace(/\s+/g, ' ') : $('e-g').value };
+    // Si ya existe uno igual salvo mayúsculas o tildes, es ese
+    if (isNew()) next.g = groupsIn($('e-w')?.value || mine).find((g) => plain(g) === plain(next.g)) || next.g;
     if (!next.n) { $('e-err').hidden = false; $('e-err').textContent = 'Escribe el nombre de la aplicación.'; return; }
+    if (isNew() && !next.g) { $('e-err').hidden = false; $('e-err').textContent = 'Escribe el nombre del grupo nuevo o elige otro.'; return; }
     // Se parte de la versión actual, por si ha llegado un cambio de otro dispositivo mientras tanto
     const now = it ? Vault.list().find((o) => o.id === it.id) || it : {};
     const out = { ...now };
@@ -414,7 +533,7 @@ function openEdit(it) {
   if (!it && matchMedia('(pointer: fine)').matches) $('e-n').focus();
 }
 
-// ---------- Importar el Excel ----------
+// ---------- Importar un archivo ----------
 
 let importing = null; // el plan, mientras se enseña el resumen
 const FIELD = { p: 'contraseña', u: 'usuario', l: 'enlace', g: 'grupo' };
@@ -430,19 +549,44 @@ $('file-open').addEventListener('change', async (e) => {
   let parsed;
   try {
     if (file.size > 10e6) throw new Error('xlsx');
-    parsed = Importer.parse(await Xlsx.read(await file.arrayBuffer()));
+    const buffer = await file.arrayBuffer();
+    const b = new Uint8Array(buffer);
+    const zip = b[0] === 0x50 && b[1] === 0x4b; // un .xlsx es un ZIP
+    if (!zip && (b[0] === 0xd0 || /^(%PDF|\{\\rtf|bplist)/.test(String.fromCharCode(...b.subarray(0, 6))))) throw new Error('type');
+    const rows = zip ? Importer.fromSheet(await Xlsx.read(buffer)) : Importer.fromText(Importer.decode(buffer));
+    if (rows?.ask) { if (Vault.open) askOrder(rows.ask); return; }
+    parsed = Importer.parse(rows || []);
   } catch (err) {
     toast(err.message === 'old' ? 'Este dispositivo no puede leer Excel: hace falta iOS 16.4 o posterior.'
-      : 'No se ha podido leer. Tiene que ser un Excel .xlsx sin contraseña de apertura.', { warn: true });
+      : 'No se ha podido leer. Usa un Excel .xlsx sin contraseña de apertura, un .csv o un .txt.', { warn: true });
     return;
   } finally { e.target.value = ''; }
+  review(parsed);
+});
+// Una tabla sin títulos no dice qué columna es la contraseña: se pregunta, para no guardarlas cambiadas.
+function askOrder(finish) {
+  const back = newSheet(true);
+  back.innerHTML = `
+    <div class="sheet" role="dialog" aria-modal="true" aria-label="Orden de las columnas">
+      <h2 class="sheet-title">¿En qué orden van los datos?</h2>
+      <p class="small muted">El archivo no lleva títulos de columna. Después del nombre de la aplicación vienen:</p>
+      <div class="action-list column">
+        <button type="button" class="action" data-order="up">Usuario y después contraseña</button>
+        <button type="button" class="action" data-order="pu">Contraseña y después usuario</button>
+        <button type="button" class="action" data-close>Cancelar</button>
+      </div>
+    </div>`;
+  back.querySelector('[data-close]').addEventListener('click', closeSheet);
+  back.querySelectorAll('[data-order]').forEach((b) => b.addEventListener('click', () => { closeSheet(); review(Importer.parse(finish(b.dataset.order))); }));
+}
+function review(parsed) {
   if (!Vault.open) return;
   if (!parsed.entries.some((o) => o.p)) {
-    toast('No hay claves en ese archivo: los nombres van en la columna B y las contraseñas en la C.', { warn: true });
+    toast('No se han encontrado claves en ese archivo. Mira los formatos en ⋯ › Instrucciones de uso.', { warn: true });
     return;
   }
   openImport(parsed);
-});
+}
 
 // Solo se compara con las claves del perfil a la vista: las de los demás perfiles ni se tocan ni salen como ausentes.
 function openImport(parsed, into = current()) {
@@ -462,7 +606,7 @@ function openImport(parsed, into = current()) {
   const notes = [
     pl.same ? `${plural(pl.same, 'clave sigue igual', 'claves siguen igual')}.` : '',
     manual ? `${plural(manual, 'clave añadida a mano no se toca', 'claves añadidas a mano no se tocan')}.` : '',
-    parsed.unnamed.length ? `Sin nombre de aplicación, no se importan las filas ${parsed.unnamed.join(', ')}.` : '',
+    parsed.unnamed.length ? `No se importan, porque no se entienden o les falta el nombre, las filas ${esc(parsed.unnamed.join(', '))}.` : '',
     ...groups.map((g) => `En el grupo «${esc(g)}»: ${pl.fresh.filter((o) => o.g === g).map((o) => esc(o.n)).join(', ')}. Si alguna no es de ahí, cámbiala después al editarla: se respetará en las próximas importaciones.`),
   ].filter(Boolean);
   const back = newSheet();
@@ -472,9 +616,9 @@ function openImport(parsed, into = current()) {
       <p class="small muted">Perfil: <b>${esc(into.n)}</b></p>
       <div class="imp-body">
         ${section('Nuevas', '', pl.fresh.map((o) => `<div class="pick"><span>${who(o)}</span></div>`).join(''), pl.fresh.length)}
-        ${section('Cambiadas en el Excel', 'Desmarca las que no quieras actualizar.', pl.changed.map((c) => pick('changed', c.it, true, fields(c))).join(''), pl.changed.length)}
-        ${section('Cambiadas por ti en la app', 'El Excel tiene otro valor. Se queda el tuyo; marca las que quieras dejar como en el Excel.', pl.edited.map((c) => pick('edited', c.it, false, fields(c))).join(''), pl.edited.length, 'edited')}
-        ${section('Ya no están en el Excel', 'Se conservan. Marca las que quieras borrar.', pl.missing.map((it) => pick('missing', it, false)).join(''), pl.missing.length, 'missing')}
+        ${section('Cambiadas en el archivo', 'Desmarca las que no quieras actualizar.', pl.changed.map((c) => pick('changed', c.it, true, fields(c))).join(''), pl.changed.length)}
+        ${section('Cambiadas por ti en la app', 'El archivo tiene otro valor. Se queda el tuyo; marca las que quieras dejar como en el archivo.', pl.edited.map((c) => pick('edited', c.it, false, fields(c))).join(''), pl.edited.length, 'edited')}
+        ${section('Ya no están en el archivo', 'Se conservan. Marca las que quieras borrar.', pl.missing.map((it) => pick('missing', it, false)).join(''), pl.missing.length, 'missing')}
         ${notes.map((t) => `<p class="small muted">${t}</p>`).join('')}
       </div>
       <div class="sheet-actions">
@@ -525,7 +669,7 @@ function openProfiles() {
   back.innerHTML = `
     <div class="sheet" role="dialog" aria-modal="true" aria-label="Perfiles">
       <h2 class="sheet-title">Perfiles</h2>
-      <p class="small muted">Cada perfil tiene sus claves y su propio Excel. Todos se abren con la misma clave maestra.</p>
+      <p class="small muted">Cada perfil tiene sus claves y su propio archivo. Todos se abren con la misma clave maestra.</p>
       <div class="rows">${Vault.profiles().map((p) => `
         <div class="row"><div><span class="val">${esc(p.n)}</span></div>
           <button type="button" class="row-btn" data-rename="${esc(p.id)}" aria-label="Cambiar el nombre de ${esc(p.n)}" title="Cambiar nombre">${icon('edit', 20)}</button>
@@ -589,20 +733,23 @@ function openProfileName(p) {
 // ---------- Menú ⋯ ----------
 
 const MENU = [
-  { label: 'Importar Excel', icon: 'sheet', open: true, run: () => pickExcel() },
+  { label: 'Importar claves', icon: 'sheet', open: true, run: () => pickExcel() },
   { label: 'Perfiles', icon: 'folder', open: true, run: () => openProfiles() },
   { label: 'Bloquear ahora', icon: 'lock', open: true, run: () => lockNow() },
+  { label: () => `Abrir con ${faceName()}`, icon: 'face', open: true, face: true, run: () => openFaceSheet() },
   { label: 'Cuenta', icon: 'user', open: true, run: () => openAccountSheet() },
   { label: 'Opciones de visualización', icon: 'palette', run: () => openDisplaySheet() },
   { label: 'Instrucciones de uso', icon: 'help', run: () => openHelpSheet() },
   { label: 'Información', icon: 'info', run: () => openInfoSheet() },
 ];
 
+let canFace = false;
+faceReady.then((ok) => { canFace = ok; });
 function openMenu() {
   const menu = $('menu');
-  const items = MENU.filter((m) => !m.open || Vault.open);
+  const items = MENU.filter((m) => (!m.open || Vault.open) && (!m.face || canFace));
   menu.innerHTML = items.map((m, i) =>
-    `<button class="menu-item" role="menuitem" data-i="${i}">${icon(m.icon, 20)}<span>${m.label}</span></button>`).join('');
+    `<button class="menu-item" role="menuitem" data-i="${i}">${icon(m.icon, 20)}<span>${typeof m.label === 'function' ? m.label() : m.label}</span></button>`).join('');
   menu.querySelectorAll('.menu-item').forEach((b) => b.addEventListener('click', () => {
     closeMenu();
     items[b.dataset.i].run();
@@ -644,10 +791,10 @@ function openAccountSheet() {
   $('acc-forget').addEventListener('click', confirmForget);
   $('acc-delete').addEventListener('click', () => confirmSheet({
     title: 'Borrar la cuenta y todas las claves',
-    text: 'Se borran de la nube y de este dispositivo, y no se puede deshacer. Tu Excel no se toca.',
+    text: 'Se borran de la nube y de este dispositivo, y no se puede deshacer. Tus archivos no se tocan.',
     ok: 'Borrar todo',
     run: async () => {
-      try { await Vault.deleteAccount(); show(); toast('Cuenta borrada'); }
+      try { await Vault.deleteAccount(); save(FACE_HINT_KEY, null); show(); toast('Cuenta borrada'); }
       catch (err) { toast(Vault.errorText(err), { warn: true }); }
     },
   }));
@@ -660,9 +807,12 @@ const HELP = [
     'La primera vez, <b>Crear cuenta</b> con un usuario y una <b>clave maestra</b>. En los demás dispositivos, <b>Entrar</b> con los mismos datos.',
     'La clave maestra <b>no se puede recuperar</b>. Si la olvidas, crea otra cuenta e importa de nuevo el Excel.',
   ] },
-  { icon: 'sheet', title: 'Importar el Excel', items: [
-    'Pulsa <b>Importar Excel</b> cuantas veces quieras. Se lee en el dispositivo: el archivo no se sube a ningún sitio.',
-    'Formato: aplicación en la columna <b>B</b>, contraseña en la <b>C</b>, usuario en la <b>D</b> y enlace en la <b>F</b>. Una fila solo con un nombre acabado en dos puntos es el título de un grupo.',
+  { icon: 'sheet', title: 'Importar claves', items: [
+    'Pulsa <b>Importar claves</b> cuantas veces quieras y elige un <b>Excel</b> (.xlsx), un <b>CSV</b> o un <b>texto</b> (.txt). Se lee en el dispositivo: el archivo no se sube a ningún sitio.',
+    '<b>Tablas</b>: mejor con títulos en la primera fila, como Aplicación, Usuario, Contraseña, Enlace y Grupo. Valen las exportaciones de Contraseñas de Apple, Chrome, Firefox y otros gestores.',
+    '<b>Texto</b>: el nombre en una línea y debajo <b>Usuario: …</b> y <b>Contraseña: …</b>, con una línea en blanco entre claves. O una clave por línea, con los datos separados por punto y coma.',
+    'El <b>Excel del trabajo</b>, sin títulos: aplicación en la columna B, contraseña en la C, usuario en la D y enlace en la F. Una fila solo con un nombre acabado en dos puntos es el título de un grupo.',
+    'Un CSV o un texto guarda las contraseñas <b>sin cifrar</b>: bórralo después de importarlo.',
     'Antes de guardar verás las claves <b>nuevas</b>, las <b>cambiadas</b> y las que <b>ya no están</b>. Estas últimas se conservan salvo que las marques para borrar.',
     'Si habías cambiado algo a mano en la app, no se pierde: el resumen te deja elegir.',
   ] },
@@ -674,11 +824,12 @@ const HELP = [
   { icon: 'folder', title: 'Perfiles', items: [
     'Separan tus claves, por ejemplo <b>Trabajo</b> y <b>Personal</b>. Cambia de uno a otro arriba de la lista.',
     'Con el botón de la carpeta, o en <b>⋯ › Perfiles</b>, puedes crear, renombrar y borrar perfiles.',
-    'El Excel se importa en el <b>perfil que tengas a la vista</b> y no toca los demás.',
+    'El archivo se importa en el <b>perfil que tengas a la vista</b> y no toca los demás.',
     'Para pasar una clave a otro perfil, edítala y cambia <b>Perfil</b>.',
   ] },
   { icon: 'lock', title: 'Seguridad', items: [
     'Todo se cifra con tu clave maestra <b>antes de salir del dispositivo</b>. El servidor solo guarda datos ilegibles.',
+    'Con <b>Face ID</b> o <b>Touch ID</b> activado, la app se abre sola al reconocerte. Se activa en cada dispositivo, en <b>⋯ › Abrir con Face ID</b>.',
     'Se bloquea sola a los <b>5 minutos</b> sin usarla y siempre al cerrarla. También con <b>⋯ › Bloquear ahora</b>.',
     'Sin conexión puedes ver y editar; los cambios suben cuando vuelve.',
   ] },
@@ -712,7 +863,7 @@ function openInfoSheet() {
       <span class="install-logo">${logoSVG(56)}</span>
       <h2 class="sheet-title">PassCTRL</h2>
       <p class="small muted">Versión ${APP_VERSION} · by OmT Finance</p>
-      <p class="small">Las claves de tus aplicaciones, al día con tu Excel e iguales en todos tus dispositivos.</p>
+      <p class="small">Las claves de tus aplicaciones, cifradas e iguales en todos tus dispositivos.</p>
       <p class="small muted">Se cifran en tu dispositivo con tu clave maestra antes de subirse. Nadie más puede leerlas, y por eso la clave maestra no se puede recuperar.</p>
       <div class="sheet-actions"><button type="button" class="done-btn" data-close>Cerrar</button></div>
     </div>`;
@@ -823,9 +974,6 @@ setTimeout(enterApp, SPLASH_HOLD_MS);
 
 // ---------- Aviso: añadir a la pantalla de inicio (solo móvil y tablet) ----------
 
-const ua = navigator.userAgent;
-const isIOS = /iPhone|iPad|iPod/.test(ua) || (/Macintosh/.test(ua) && navigator.maxTouchPoints > 1);
-const isAndroid = /Android/.test(ua);
 const isStandalone = () => matchMedia('(display-mode: standalone)').matches || navigator.standalone === true;
 const HINT_ICONS = {
   share: '<path d="M12 3.5v11M8 7.5l4-4 4 4"/><path d="M7 10.5H6a1.5 1.5 0 0 0-1.5 1.5v7A1.5 1.5 0 0 0 6 20.5h12a1.5 1.5 0 0 0 1.5-1.5v-7a1.5 1.5 0 0 0-1.5-1.5h-1"/>',
@@ -837,7 +985,7 @@ const hintIcon = (name) =>
   `<svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${HINT_ICONS[name]}</svg>`;
 
 function maybeShowInstallHint() {
-  if (!(isIOS || isAndroid) || isStandalone() || load(INSTALL_HINT_KEY, null) === 'off') return;
+  if (document.querySelector('.sheet-backdrop') || !(isIOS || isAndroid) || isStandalone() || load(INSTALL_HINT_KEY, null) === 'off') return;
   const steps = isIOS
     ? [
         ['share', 'Pulsa el botón <b>Compartir</b> de Safari (abajo en el iPhone, arriba en el iPad).'],
@@ -882,3 +1030,4 @@ if ('serviceWorker' in navigator) navigator.serviceWorker.register('sw.js').catc
 
 applyDisplay();
 show();
+tryFace(true);

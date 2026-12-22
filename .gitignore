@@ -7,3 +7,5 @@ node_modules
 *.csv
 .claude
 dev-preview.html
+*.txt
+*.tsv

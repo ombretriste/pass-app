@@ -10,18 +10,31 @@ const Xlsx = require('../xlsx.js');
 const Importer = require('../importer.js');
 
 const ab = (b) => b.buffer.slice(b.byteOffset, b.byteOffset + b.length);
-const read = async (rows) => Importer.parse(await Xlsx.read(ab(workbook(rows))));
+const read = async (rows) => Importer.parse(Importer.fromSheet(await Xlsx.read(ab(workbook(rows)))));
 const all = (pl, kinds) => Object.fromEntries(['changed', 'edited', 'missing'].map((k) => [k, new Set(kinds.includes(k) ? pl[k].map((o) => (o.it || o).id) : [])]));
 
 // Un «dispositivo»: vault.js con su propio almacenamiento, contra la API real
 let ip = 0;
+// Un «Face ID» de mentira: cada llave guarda un secreto y da HMAC(secreto, sal) si el dueño aparece
+function authenticator(d) {
+  const { createHmac, randomBytes } = require('node:crypto');
+  const keys = new Map();
+  d.face = { owner: true, prf: true, late: false, asked: 0 };
+  const answer = (id, eva, give) => ({ rawId: new Uint8Array(id).buffer, getClientExtensionResults: () => (d.face.prf
+    ? { prf: { enabled: true, ...(give ? { results: { first: new Uint8Array(createHmac('sha256', keys.get(Buffer.from(id).toString('hex'))).update(eva.first).digest()).buffer } } : {}) } } : {}) });
+  const ask = () => { d.face.asked += 1; if (!d.face.owner) throw new DOMException('no', 'NotAllowedError'); };
+  return {
+    async create({ publicKey: k }) { ask(); const id = randomBytes(16); keys.set(id.toString('hex'), randomBytes(32)); return answer(id, k.extensions.prf.eval, !d.face.late); },
+    async get({ publicKey: k }) { ask(); const id = Buffer.from(k.allowCredentials[0].id); if (!keys.has(id.toString('hex'))) throw new DOMException('no', 'NotAllowedError'); return answer(id, k.extensions.prf.eval, true); },
+  };
+}
 function device(address = `10.0.0.${ip += 1}`) {
   const store = new Map();
   const d = { store, online: true, calls: 0, before: null };
   const sandbox = {
     crypto, TextEncoder, TextDecoder, btoa, atob, Uint8Array, JSON, console,
     localStorage: { getItem: (k) => store.get(k) ?? null, setItem: (k, v) => store.set(k, v), removeItem: (k) => store.delete(k) },
-    AbortSignal,
+    AbortSignal, AbortController, navigator: { credentials: authenticator(d) },
     fetch: async (_, { body }) => {
       if (!d.online) throw new TypeError('sin red');
       d.calls += 1;
@@ -178,6 +191,80 @@ const tests = {
       assert.ok(names(d, 'main').includes('Tardía') && !names(d, 'main').includes('Banco Demo'));
     }
     assert.ok(!/NombrePerfil|Oficina/.test(JSON.stringify([...a.store]) + JSON.stringify([...db])));
+  },
+  async 'Face ID: abre de verdad, solo al dueño y solo en su dispositivo'() {
+    const a = device(), b = device();
+    await a.v.create('cara', 'clave larga 5');
+    await a.v.change({ puts: [{ n: 'X', p: 'SecretoCara', u: '', l: '', g: '' }] });
+    await a.idle();
+    assert.ok(!a.v.hasFace);
+    a.face.prf = false;
+    assert.equal(await code(a.v.faceEnable()), 'no-prf');
+    assert.ok(!a.v.hasFace);
+    a.face.prf = true; a.face.late = true; // sistemas que solo dan el valor al usar la llave
+    await a.v.faceEnable();
+    assert.ok(a.v.hasFace);
+    a.v.lock();
+    a.face.owner = false;
+    assert.equal(await code(a.v.unlockFace()), 'no');
+    assert.ok(!a.v.open && a.v.hasFace);
+    a.face.owner = true; a.online = false;
+    await a.v.unlockFace(); // también sin conexión
+    assert.equal(a.names(), 'X|SecretoCara');
+    a.online = true;
+    await a.v.change({ puts: [{ n: 'Y', p: '2', u: '', l: '', g: '' }] });
+    await a.idle();
+    assert.equal(a.v.status.state, 'idle'); // la sesión abierta así también sincroniza
+    // copiar el almacenamiento a otro dispositivo no sirve de nada
+    for (const [k, v] of a.store) b.store.set(k, v);
+    assert.equal(await code(b.v.unlockFace()), 'no');
+    assert.ok(!/Secreto|clave larga/.test(JSON.stringify([...a.store])));
+    // un dato alterado no abre y se descarta; la clave maestra sigue valiendo
+    a.v.lock();
+    const rec = JSON.parse(a.store.get('passctrl:face'));
+    a.store.set('passctrl:face', JSON.stringify({ ...rec, salt: rec.blob.slice(0, 16) }));
+    assert.equal(await code(a.v.unlockFace()), 'bad-key');
+    assert.ok(!a.v.hasFace);
+    await a.v.unlock('clave larga 5');
+    await a.v.faceEnable();
+    a.v.forget();
+    assert.equal(a.store.size, 0);
+  },
+  async 'archivos de texto, CSV y tablas'() {
+    const show = (rows) => Importer.parse(rows).entries.map((e) => [e.n, e.u, e.p, e.l, e.g].join('|'));
+    const text = (t) => Importer.fromText(t);
+    const two = ['Banco|ana|a1|https://b.es|', 'Tienda|eva|b;2|https://t.es|'];
+    // exportaciones conocidas
+    assert.deepEqual(show(text('Title,URL,Username,Password,Notes,OTPAuth\r\nBanco,https://b.es,ana,a1,"nota, larga\nen dos",\r\nTienda,https://t.es,eva,b;2,,\r\n')), two);
+    assert.deepEqual(show(text('name,url,username,password,note\nBanco,https://b.es,ana,a1,\nTienda,https://t.es,eva,"b;2",')), two);
+    assert.deepEqual(show(text('"url","username","password","httpRealm"\n"https://www.b.es/x","ana","a""1",""')), ['b.es|ana|a"1|https://www.b.es/x|']);
+    assert.deepEqual(show(text('folder,favorite,type,name,notes,fields,reprompt,login_uri,login_username,login_password,login_totp\nCasa,,login,Banco,,,0,https://b.es,ana,a1,')), ['Banco|ana|a1|https://b.es|Casa']);
+    assert.deepEqual(show(text('\ufeffAplicación;Usuario;Contraseña;Enlace\nBanco;ana;a1;https://b.es\nTienda;eva;"b;2";https://t.es')), two);
+    // sin títulos: se pregunta el orden; con «Usuario:» o solo dos columnas no hace falta
+    const t = text('Banco;ana;a1\nTienda;eva;b2;https://t.es\nRara;x;y;z');
+    assert.deepEqual(show(t.ask('up')), ['Banco|ana|a1||', 'Tienda|eva|b2|https://t.es|']);
+    assert.deepEqual(show(t.ask('pu')), ['Banco|a1|ana||', 'Tienda|b2|eva|https://t.es|']);
+    assert.deepEqual(Importer.parse(t.ask('up')).unnamed, [3]); // el separador dentro de una clave: se avisa, no se guarda mal
+    assert.deepEqual(show(text('Banco\ta1\nTienda\tb2')), ['Banco||a1||', 'Tienda||b2||']);
+    assert.deepEqual(show(text('\tBanco\ta1\tUsuario: ana\t\t\n\t\t\t\t\t\n\tBASES:\t\t\t\t\n\tAB1\tb2\t\t\t')), ['Banco|ana|a1||', 'AB1||b2||BASES']);
+    // etiquetas
+    assert.deepEqual(show(text('Banco\nUsuario: ana\nContraseña: a:1=\nWeb: https://b.es\n\nAplicación: Tienda\nemail: eva\nClave: b2\nGrupo: Casa\nHBO:\n- user: leo\n- password: c3\nuna nota')),
+      ['Banco|ana|a:1=|https://b.es|', 'Tienda|eva|b2||Casa', 'HBO|leo|c3||']);
+    // lo que no se entiende no se inventa
+    assert.equal(text('Hola, esto es una carta.\nNada más'), null);
+    assert.equal(text(''), null);
+    const enc = (s, e) => { const b = Buffer.from(s, e); return Importer.decode(ab(b)); };
+    assert.equal(enc('Contraseña', 'utf8'), 'Contraseña');
+    assert.equal(enc('Contraseña', 'latin1'), 'Contraseña');
+    assert.equal(enc('\ufeffContraseña', 'utf16le').replace('\ufeff', ''), 'Contraseña');
+    // Excel personal con títulos, desde la columna A, y sin títulos
+    const sheet = async (rows) => Importer.fromSheet(await Xlsx.read(ab(workbook(rows))));
+    assert.deepEqual(show(await sheet([[1, { A: 'Nombre', B: 'Usuario', C: 'Clave', D: 'Grupo' }], [2, { A: 'Banco', B: 'ana', C: 123, D: 'Casa' }]])), ['Banco|ana|123||Casa']);
+    assert.deepEqual(show((await sheet([[1, { A: 'Banco', B: 'ana', C: 'a1' }]])).ask('up')), ['Banco|ana|a1||']);
+    // reimportar el mismo texto no cambia nada
+    const p1 = Importer.parse(text('Banco;ana;a1\nTienda;eva;b2').ask('up'));
+    const items = Importer.apply(Importer.plan([], p1), all({ changed: [], edited: [], missing: [] }, [])).puts.map((x, i) => ({ ...x, id: `t${i}` }));
+    assert.equal(Importer.plan(items, p1).same, 2);
   },
   async 'terceros: ni leer, ni escribir, ni crear encima'() {
     const a = device(), c = device();
