@@ -46,11 +46,14 @@ return {1, redis.call('HGET', KEYS[1], 'rev'), redis.call('HGET', KEYS[1], 'blob
 const DELETE_SCRIPT = `
 if redis.call('HGET', KEYS[1], 'verifier') ~= ARGV[1] then return -1 end
 return redis.call('DEL', KEYS[1])`;
+// Con ARGV[5] cambia también la clave de acceso, en el mismo paso que los datos cifrados con la nueva:
+// nunca quedan unos con la clave de los otros.
 const PUT_SCRIPT = `
 if redis.call('HGET', KEYS[1], 'verifier') ~= ARGV[1] then return {-1, 0} end
 local rev = tonumber(redis.call('HGET', KEYS[1], 'rev') or '0')
 if rev ~= tonumber(ARGV[2]) then return {0, rev} end
 redis.call('HSET', KEYS[1], 'rev', rev + 1, 'blob', ARGV[3], 'at', ARGV[4])
+if ARGV[5] then redis.call('HSET', KEYS[1], 'verifier', ARGV[5]) end
 return {1, rev + 1}`;
 
 async function redis(...command) {
@@ -127,7 +130,9 @@ module.exports = async (req, res) => {
       if (ok === 1) reply = body.rev === Number(rev) ? { rev: Number(rev), same: true } : { rev: Number(rev), blob: saved };
     } else if (action === 'put') {
       if (badBlob() || !Number.isInteger(body.baseRev)) return res.status(400).json({ error: 'bad-request' });
-      const [ok, rev] = await redis('EVAL', PUT_SCRIPT, 1, key, verifier, body.baseRev, blob, Date.now());
+      const { newAuth } = body;
+      if (newAuth !== undefined && (typeof newAuth !== 'string' || !HEX64.test(newAuth))) return res.status(400).json({ error: 'bad-request' });
+      const [ok, rev] = await redis('EVAL', PUT_SCRIPT, 1, key, verifier, body.baseRev, blob, Date.now(), ...(newAuth ? [await sha256hex(newAuth)] : []));
       if (ok === 1) reply = { rev };
       else if (ok === 0) reply = { conflict: true };
     } else if (action === 'delete') {

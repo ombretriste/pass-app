@@ -128,6 +128,9 @@ const Vault = (() => {
     auth: 'Usuario o clave maestra incorrectos.',
     'bad-key': 'La clave maestra no es correcta.',
     exists: 'Ese usuario ya existe. Elige otro o entra con tu clave maestra.',
+    'same-key': 'La clave nueva es igual que la actual.',
+    'old-first': 'La clave ha cambiado en otro dispositivo y aquí hay cambios sin subir. Entra con la clave anterior y luego te pediremos la nueva.',
+    'rekey-unknown': 'Se ha cortado la conexión justo al cambiarla. Cuando vuelva, prueba a entrar con la clave nueva y, si no vale, con la anterior.',
     'too-many': 'Demasiados intentos. Espera 15 minutos.',
     'too-many-signups': 'Demasiadas cuentas nuevas desde esta conexión. Prueba mañana.',
     'not-configured': 'Falta conectar la base de datos en Vercel (Storage › Upstash Redis).',
@@ -181,6 +184,7 @@ const Vault = (() => {
   function sync() {
     const s = ses;
     if (!s) return Promise.resolve();
+    if (s.stale || s.rekeying) return Promise.resolve();
     if (s.running) { s.again = true; return s.running; }
     setStatus(s, 'sync');
     s.running = (async () => {
@@ -189,7 +193,10 @@ const Vault = (() => {
         setStatus(s, 'idle');
       } catch (err) {
         if (err.message === 'offline') setStatus(s, 'offline');
-        else if (err.message === 'auth') setStatus(s, 'error', 'La nube ya no reconoce esta cuenta. Tus claves siguen en este dispositivo.');
+        else if (err.message === 'auth') {
+          s.stale = true; // no se insiste: gastaría los intentos de esta conexión
+          setStatus(s, 'error', 'La clave maestra ha cambiado en otro dispositivo. Toca aquí para escribir la nueva.');
+        }
         else setStatus(s, 'error', errorText(err));
       } finally { s.running = null; }
     })();
@@ -218,7 +225,13 @@ const Vault = (() => {
   async function unlock(password) {
     const rec = readLocal();
     if (!rec) throw new Error('bad-key');
-    await openLocal(await derive(rec.name, password));
+    const keys = await derive(rec.name, password);
+    try { return await openLocal(keys); } catch (err) { if (err.message !== 'bad-key') throw err; }
+    // Aquí no vale, pero puede ser la nueva si se ha cambiado en otro dispositivo: lo dice el servidor
+    let out;
+    try { out = await call(keys, 'get'); } catch (_) { throw new Error('bad-key'); }
+    if (readLocal()?.dirty) throw new Error('old-first');
+    return persist(start(keys, { items: await open(keys, out.blob), rev: out.rev, dirty: false }));
   }
   async function openLocal(keys) {
     await lastSaving; // lo que la sesión anterior estuviera terminando de guardar
@@ -229,6 +242,52 @@ const Vault = (() => {
     start(keys, { items, rev: rec.rev, dirty: !!rec.dirty });
   }
   const lock = () => { ses = null; };
+
+  // Cambia la clave maestra: vuelve a cifrarlo todo con la nueva y la sube junto con la nueva identificación.
+  async function rekey(oldPassword, newPassword) {
+    const s = ses;
+    if (!s) throw new Error('bad-key');
+    const [was, keys] = await Promise.all([derive(s.name, oldPassword), derive(s.name, newPassword)]);
+    if (was.auth !== s.auth) throw new Error('bad-key');
+    if (keys.auth === s.auth) throw new Error('same-key');
+    s.rekeying = true; // mientras tanto no se sincroniza
+    try {
+      await s.running;
+      if (s.stale) throw new Error('auth');
+      await call(s, 'get', { rev: s.rev }); // sin conexión ni se empieza
+      for (let i = 0; ; i += 1) {
+        const { seq } = s;
+        try {
+          const out = await call(s, 'put', { baseRev: s.rev, blob: await seal(keys, s.items), newAuth: keys.auth });
+          s.rev = out.rev;
+          s.dirty = s.seq !== seq;
+          break;
+        } catch (err) {
+          if (err.message === 'conflict' && i < 6) { await absorb(s, await call(s, 'get')); continue; }
+          if (err.message !== 'offline') throw err;
+          // Sin respuesta no se sabe si ha llegado: se pregunta con la clave nueva
+          let out;
+          try { out = await call(keys, 'get'); } catch (e) { throw new Error(e.message === 'auth' ? 'offline' : 'rekey-unknown'); }
+          s.rev = out.rev;
+          s.dirty = s.seq !== seq;
+          break;
+        }
+      }
+      Object.assign(s, keys);
+      await persist(s);
+    } finally { s.rekeying = false; }
+    sync();
+  }
+  // La clave se ha cambiado en otro dispositivo: con la nueva se sigue aquí, sin perder lo que no hubiera subido.
+  async function adopt(password) {
+    const s = ses;
+    if (!s) throw new Error('bad-key');
+    const keys = await derive(s.name, password);
+    const out = await call(keys, 'get');
+    Object.assign(s, keys, { stale: false });
+    await absorb(s, out);
+    await sync();
+  }
 
   // Quita la cuenta de este dispositivo; en la nube sigue.
   function forget() {
@@ -294,10 +353,21 @@ const Vault = (() => {
     if (!prf?.enabled && !prf?.results?.first) throw new Error('no-prf');
     const id = new Uint8Array(cred.rawId);
     const out = prf.results?.first || await askFace(id, salt); // algunos sistemas solo lo dan al usarla
+    await wrap(s, id, salt, out);
+  }
+  async function wrap(s, id, salt, out) {
     const iv = random(12);
     const ct = await crypto.subtle.encrypt({ name: 'AES-GCM', iv, additionalData: faceAad(s.name) }, await faceKey(out), s.secret);
     if (s.epoch !== epoch) throw new Error('bad-key'); // se ha quitado la cuenta mientras tanto
     localStorage.setItem(FACE_KEY, JSON.stringify({ v: 1, name: s.name, id: toB64(id), salt: toB64(salt), blob: `${toB64(iv)}.${toB64(ct)}` }));
+  }
+  // Tras cambiar la clave maestra: la misma llave del sistema pasa a guardar la nueva
+  async function faceRenew() {
+    const s = ses, rec = readFace();
+    if (!s || !rec) return;
+    faceOff(); // la anterior ya no abre nada
+    const id = fromB64(rec.id), salt = fromB64(rec.salt);
+    await wrap(s, id, salt, await askFace(id, salt));
   }
   async function unlockFace() {
     const rec = readFace();
@@ -310,7 +380,7 @@ const Vault = (() => {
       const secret = await crypto.subtle.decrypt({ name: 'AES-GCM', iv: fromB64(iv), additionalData: faceAad(rec.name) }, await faceKey(out), fromB64(ct));
       keys = await keysFrom({ name: rec.name, secret: new Uint8Array(secret) });
     } catch (_) { faceOff(); throw new Error('bad-key'); }
-    await openLocal(keys);
+    try { await openLocal(keys); } catch (err) { faceOff(); throw err; }
   }
 
   // ---------- Entradas ----------
@@ -368,12 +438,18 @@ const Vault = (() => {
       s.dirty = true;
       s.seq += 1;
       if (s === ses) { onChange('items'); sync(); }
-    } catch (_) { /* copia ilegible: se queda la de esta pestaña */ }
+    } catch (_) { // la otra pestaña ha cambiado la clave maestra: aquí hay que volver a entrar
+      if (s !== ses) return;
+      epoch += 1;
+      ses = null;
+      onChange('locked');
+    }
   });
 
   return {
     status, errorText, create, login, unlock, lock, forget, deleteAccount, sync, list, change,
-    faceEnable, unlockFace, faceOff, cancelFace,
+    rekey, adopt, get stale() { return !!ses?.stale; },
+    faceEnable, faceRenew, unlockFace, faceOff, cancelFace,
     get hasFace() { return !!readFace(); },
     MAIN, profiles, profileOf, importScope,
     get open() { return !!ses; },

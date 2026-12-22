@@ -38,9 +38,10 @@ function device(address = `10.0.0.${ip += 1}`) {
     fetch: async (_, { body }) => {
       if (!d.online) throw new TypeError('sin red');
       d.calls += 1;
-      if (d.before) { const f = d.before; d.before = null; await f(JSON.parse(body)); }
+      const due = !d.only || d.only === JSON.parse(body).action; // `only`: cortes y pausas solo en esa operación
+      if (due && d.before) { const f = d.before; d.before = null; await f(JSON.parse(body)); }
       return new Promise((resolve) => {
-        const res = { setHeader() {}, status(c) { this.c = c; return this; }, json(o) { resolve({ ok: this.c < 400, status: this.c, json: async () => { if (d.cut) { d.cut = false; throw new SyntaxError('cortada'); } return o; } }); } };
+        const res = { setHeader() {}, status(c) { this.c = c; return this; }, json(o) { resolve({ ok: this.c < 400, status: this.c, json: async () => { if (due && d.cut) { d.cut = false; throw new SyntaxError('cortada'); } return o; } }); } };
         api({ method: 'POST', body, headers: { 'x-real-ip': address } }, res);
       });
     },
@@ -229,6 +230,61 @@ const tests = {
     await a.v.faceEnable();
     a.v.forget();
     assert.equal(a.store.size, 0);
+  },
+  async 'cambiar la clave maestra: aquí, en otros dispositivos y con cortes'() {
+    const N = (n) => ({ n, p: '1', u: '', l: '', g: '' });
+    const a = device(), b = device(), c = device(), d = device();
+    await a.v.create('cambio', 'clave vieja 1');
+    await a.v.change({ puts: [N('uno')] }); await a.idle();
+    for (const x of [b, c]) await x.v.login('cambio', 'clave vieja 1');
+    await b.v.faceEnable(); await a.v.faceEnable();
+    assert.equal(await code(a.v.rekey('mala', 'clave nueva 2')), 'bad-key');
+    assert.equal(await code(a.v.rekey('clave vieja 1', 'clave vieja 1')), 'same-key');
+    b.online = false; await b.v.change({ puts: [N('sin subir')] }); await b.idle();
+    await c.v.change({ puts: [N('dos')] }); await c.idle(); // «a» no lo sabe: conflicto al cambiar la clave
+    await a.v.rekey('clave vieja 1', 'clave nueva 2'); await a.idle();
+    assert.equal(a.names(), 'dos|1 uno|1');
+    assert.equal(a.v.status.state, 'idle');
+    await a.v.faceRenew(); a.v.lock();
+    a.online = false;
+    assert.equal(await code(a.v.unlock('clave vieja 1')), 'bad-key');
+    await a.v.unlock('clave nueva 2'); a.v.lock();
+    await a.v.unlockFace(); a.online = true;
+    // la anterior ya no entra en ningún sitio
+    assert.equal(await code(d.v.login('cambio', 'clave vieja 1')), 'auth');
+    // bloqueado y sin nada pendiente: entra directamente con la nueva
+    c.v.lock();
+    await c.v.unlock('clave nueva 2');
+    assert.equal(c.names(), a.names());
+    // con cambios pendientes: primero la anterior, luego la nueva, y no se pierde nada
+    b.v.lock(); b.online = true;
+    assert.equal(await code(b.v.unlock('clave nueva 2')), 'old-first');
+    await b.v.unlockFace(); await b.idle();
+    assert.ok(b.v.stale);
+    const calls = b.calls; await b.idle(); assert.equal(b.calls, calls); // no insiste
+    assert.equal(await code(b.v.adopt('otra')), 'auth');
+    await b.v.adopt('clave nueva 2'); await b.v.faceRenew();
+    assert.ok(!b.v.stale && !b.v.pending);
+    await a.idle();
+    assert.equal(a.names(), 'dos|1 sin subir|1 uno|1');
+    // la respuesta se corta, pero el servidor sí lo había cambiado
+    a.only = 'put'; a.cut = true;
+    await a.v.rekey('clave nueva 2', 'clave final 3');
+    assert.ok(!a.cut);
+    await a.idle(); assert.equal(a.v.status.state, 'idle');
+    await d.v.login('cambio', 'clave final 3');
+    // no llega a salir: sigue la de antes
+    a.online = false;
+    assert.equal(await code(a.v.rekey('clave final 3', 'clave cuarta 4')), 'offline');
+    a.online = true; await a.v.change({ puts: [N('tres')] }); await a.idle();
+    assert.equal(a.v.status.state, 'idle');
+    // un cambio hecho mientras se cambia la clave tampoco se pierde
+    a.before = async () => { await a.v.change({ puts: [N('a la vez')] }); };
+    await a.v.rekey('clave final 3', 'clave cuarta 4'); await a.idle();
+    assert.ok(!a.v.pending);
+    a.v.lock(); await a.v.unlock('clave cuarta 4');
+    assert.ok(a.names().includes('a la vez'));
+    assert.ok(!/clave (vieja|nueva|final|cuarta)/.test(JSON.stringify([...a.store, ...b.store]) + JSON.stringify([...db])));
   },
   async 'archivos de texto, CSV y tablas'() {
     const show = (rows) => Importer.parse(rows).entries.map((e) => [e.n, e.u, e.p, e.l, e.g].join('|'));

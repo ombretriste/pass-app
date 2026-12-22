@@ -1,7 +1,7 @@
 'use strict';
 
 // Versión de la app (se ve en la pantalla de inicio). Arreglos y ajustes: 0.1.x; novedades: 0.x.0.
-const APP_VERSION = '0.3.0';
+const APP_VERSION = '0.4.0';
 const DISPLAY_KEY = 'passctrl:display';
 const PROFILE_KEY = 'passctrl:profile'; // perfil a la vista en este dispositivo (solo su id)
 const FACE_HINT_KEY = 'passctrl:faceHint'; // 'off' = no volver a ofrecer Face ID al entrar
@@ -364,7 +364,7 @@ function showList() {
   $('add').addEventListener('click', () => openEdit(null));
   $('import').addEventListener('click', pickExcel);
   $('list').addEventListener('click', onListClick);
-  $('sync-note').addEventListener('click', () => Vault.sync());
+  $('sync-note').addEventListener('click', () => (Vault.stale ? openNewMaster() : Vault.sync()));
   drawList();
   drawStatus();
 }
@@ -420,6 +420,7 @@ function drawStatus() {
   if (el) { el.textContent = statusText(); el.classList.toggle('bad', Vault.status.state === 'error'); }
 }
 
+let staleAsked = false; // se pide una vez; luego queda el aviso de debajo de la lista
 Vault.onChange = (what) => {
   if (what === 'locked') { // otra pestaña ha quitado o cambiado la cuenta
     if (Vault.hasLocal && $('lock-form') && $('l-user').value === Vault.name) return;
@@ -429,6 +430,8 @@ Vault.onChange = (what) => {
   }
   if (what === 'items') drawList();
   drawStatus();
+  if (Vault.stale && !staleAsked) { staleAsked = true; if (!document.querySelector('.sheet-backdrop')) openNewMaster(); }
+  if (!Vault.stale) staleAsked = false;
 };
 
 async function change(edit, done) {
@@ -782,12 +785,14 @@ function openAccountSheet() {
       <p class="small">Has entrado como <b>${esc(Vault.name)}</b>.</p>
       <p class="small muted">Para ver tus claves en otro dispositivo, abre allí PassCTRL y entra con este usuario y tu clave maestra.</p>
       <div class="action-list column">
+        <button type="button" class="action" id="acc-key">${icon('key', 20)}Cambiar la clave maestra</button>
         <button type="button" class="action" id="acc-forget">Quitar de este dispositivo</button>
         <button type="button" class="action danger" id="acc-delete">${icon('trash', 20)}Borrar la cuenta y las claves</button>
         <button type="button" class="action" data-close>Cerrar</button>
       </div>
     </div>`;
   back.querySelector('[data-close]').addEventListener('click', closeSheet);
+  $('acc-key').addEventListener('click', () => (Vault.stale ? openNewMaster() : openRekey()));
   $('acc-forget').addEventListener('click', confirmForget);
   $('acc-delete').addEventListener('click', () => confirmSheet({
     title: 'Borrar la cuenta y todas las claves',
@@ -799,6 +804,76 @@ function openAccountSheet() {
     },
   }));
 }
+
+// ---------- Cambiar la clave maestra ----------
+
+// Hoja con campos de clave. `work` hace el cambio; si falla, se dice en la propia hoja.
+function masterSheet({ title, text, fields, ok, check, work, done }) {
+  const back = newSheet();
+  back.innerHTML = `
+    <form class="sheet" id="edit-form" role="dialog" aria-modal="true" aria-label="${title}">
+      <h2 class="sheet-title">${title}</h2>
+      <p class="small muted">${text}</p>
+      <input type="text" name="username" autocomplete="username" value="${esc(Vault.name)}" readonly hidden />
+      ${fields.map(([id, label, auto]) => `<label class="field"><span>${label}</span><input id="${id}" type="password" autocomplete="${auto}" required /></label>`).join('')}
+      <p class="err" id="m-err" role="alert" hidden></p>
+      <div class="sheet-actions">
+        <button class="ghost-btn" type="button" data-close>Cancelar</button>
+        <button class="done-btn" type="submit" id="m-go">${ok}</button>
+      </div>
+    </form>`;
+  const go = $('m-go'), form = $('edit-form'), err = $('m-err');
+  back.querySelector('[data-close]').addEventListener('click', closeSheet);
+  form.addEventListener('submit', async (e) => {
+    e.preventDefault();
+    if (go.disabled) return;
+    const fail = (t) => { err.textContent = t; err.hidden = false; };
+    const vals = fields.map(([id]) => $(id).value);
+    const bad = check(...vals);
+    if (bad) { fail(bad); return; }
+    err.hidden = true;
+    go.disabled = true;
+    go.textContent = 'Un momento…';
+    try {
+      await work(...vals);
+      if (form.isConnected) closeSheet();
+      if (Vault.open) await renewFace(done);
+    } catch (x) {
+      if (!form.isConnected) { toast(Vault.errorText(x), { warn: true }); return; }
+      fail(Vault.errorText(x));
+      go.disabled = false;
+      go.textContent = ok;
+    }
+  });
+  if (matchMedia('(pointer: fine)').matches) $(fields[0][0]).focus();
+}
+// Face ID guardaba la clave anterior: se renueva con un reconocimiento y, si no sale, se vuelve a ofrecer
+async function renewFace(done) {
+  if (Vault.hasFace) {
+    face.busy = true;
+    try { await Vault.faceRenew(); } catch (_) { save(FACE_HINT_KEY, null); offerFace(); } finally { face.busy = false; face.ended = Date.now(); }
+  }
+  toast(done);
+}
+
+const openRekey = () => masterSheet({
+  title: 'Cambiar la clave maestra',
+  text: `Es la clave con la que entras en la app. Usa al menos ${MIN_MASTER} caracteres y guárdala bien: <b>si la olvidas, no se puede recuperar</b>. En tus otros dispositivos te pediremos la nueva.`,
+  fields: [['m-old', 'Clave actual', 'current-password'], ['m-new', 'Clave nueva', 'new-password'], ['m-new2', 'Repite la clave nueva', 'new-password']],
+  ok: 'Cambiar',
+  check: (_, a, b) => (a.length < MIN_MASTER ? `La clave nueva necesita al menos ${MIN_MASTER} caracteres.` : a !== b ? 'Las dos claves nuevas no coinciden.' : ''),
+  work: (old, a) => Vault.rekey(old, a),
+  done: 'Clave maestra cambiada',
+});
+const openNewMaster = () => masterSheet({
+  title: 'Escribe la clave nueva',
+  text: 'La clave maestra ha cambiado en otro dispositivo. Escríbela para seguir sincronizando; lo que hayas guardado aquí no se pierde. Si no la has cambiado tú, puede que la cuenta se haya borrado.',
+  fields: [['m-old', 'Clave maestra nueva', 'current-password']],
+  ok: 'Continuar',
+  check: () => '',
+  work: (a) => Vault.adopt(a),
+  done: 'Todo al día',
+});
 
 // ---------- Instrucciones de uso ----------
 const HELP = [
@@ -831,6 +906,7 @@ const HELP = [
     'Todo se cifra con tu clave maestra <b>antes de salir del dispositivo</b>. El servidor solo guarda datos ilegibles.',
     'Con <b>Face ID</b> o <b>Touch ID</b> activado, la app se abre sola al reconocerte. Se activa en cada dispositivo, en <b>⋯ › Abrir con Face ID</b>.',
     'Se bloquea sola a los <b>5 minutos</b> sin usarla y siempre al cerrarla. También con <b>⋯ › Bloquear ahora</b>.',
+    'Para cambiar la clave maestra: <b>⋯ › Cuenta › Cambiar la clave maestra</b>. En los demás dispositivos te pedirá la nueva.',
     'Sin conexión puedes ver y editar; los cambios suben cuando vuelve.',
   ] },
 ];

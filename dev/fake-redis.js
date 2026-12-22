@@ -16,7 +16,7 @@ function fakeRedis(db, [cmd, ...a]) {
       if (have?.verifier !== verifier) return [-1, 0];
       if (!v.length) return [1, have.rev, have.blob];
       if (Number(have.rev) !== Number(v[0])) return [0, Number(have.rev)];
-      db.set(key, { verifier, rev: String(Number(have.rev) + 1), blob: v[1], at: String(v[2]) });
+      db.set(key, { verifier: v[3] || verifier, rev: String(Number(have.rev) + 1), blob: v[1], at: String(v[2]) });
       return [1, Number(have.rev) + 1];
     }
     default: throw new Error(`orden no simulada: ${cmd}`);

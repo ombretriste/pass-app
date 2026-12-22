@@ -1,6 +1,6 @@
 # PassCTRL
 
-Versión 0.3.0 · by OmT Finance
+Versión 0.4.0 · by OmT Finance
 
 App web (PWA) con las claves de las aplicaciones del trabajo. Lee el mismo Excel cada vez que se vuelve a cargar y actualiza las claves. Mismo estilo que las demás apps de OmT Finance (Apple, claro/oscuro), en gris acero.
 
@@ -47,6 +47,7 @@ Son entradas `{ id, pf: 1, n }` dentro del bloque cifrado; cada clave lleva su p
 - El servidor guarda el SHA-256 del usuario, el SHA-256 de `auth`, un bloque cifrado y su número de revisión. En `localStorage` hay el mismo bloque cifrado y el nombre de usuario. La clave maestra y las claves derivadas solo están en memoria mientras está desbloqueada.
 - Sin la clave maestra no hay recuperación: se crea otra cuenta y se vuelve a importar el Excel.
 - **Face ID / Touch ID** (por dispositivo, `passctrl:face`): llave de acceso del sistema con la extensión PRF de WebAuthn. El valor que da, solo tras reconocer al dueño, cifra una copia local del secreto derivado; no es un simple bloqueo de pantalla y no llega nada al servidor. Necesita iOS 18 / macOS 15; si no, se entra con la clave maestra.
+- **Cambio de clave maestra**: se vuelve a cifrar todo y se sube en el mismo paso que la nueva identificación (`put` con `newAuth`). Los demás dispositivos dejan de sincronizar hasta que se escribe la nueva, sin perder sus cambios pendientes; Face ID se renueva.
 - `api/vault.js`: cada operación exige `auth`; escritura atómica condicionada a la revisión; sin CORS; 20 accesos fallidos por IP cada 15 minutos; 5 cuentas nuevas por IP al día.
 - CSP estricta en `vercel.json` (ni código ni estilos en línea, solo se conecta a su servidor). Sin analítica, a diferencia de las demás apps.
 - Los enlaces solo se abren si son `http(s)`.
