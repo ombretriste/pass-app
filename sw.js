@@ -1,5 +1,5 @@
 // Cambia la versión al modificar archivos para que los móviles descarguen la nueva versión
-const CACHE = 'passctrl-v5';
+const CACHE = 'passctrl-v6';
 const ASSETS = [
   './',
   'index.html',

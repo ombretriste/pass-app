@@ -1,6 +1,6 @@
 # PassCTRL
 
-Versión 0.4.0 · by OmT Finance
+Versión 0.5.0 · by OmT Finance
 
 App web (PWA) con las claves de las aplicaciones del trabajo. Lee el mismo Excel cada vez que se vuelve a cargar y actualiza las claves. Mismo estilo que las demás apps de OmT Finance (Apple, claro/oscuro), en gris acero.
 

@@ -220,6 +220,17 @@ main {
 }
 .menu-item svg { color: var(--accent); }
 .menu-item:active { background: var(--surface-2); }
+.menu { overflow-y: auto; overscroll-behavior: contain; }
+.menu-group > span { flex: 1; }
+.menu-chev { display: grid; margin-left: 10px; transition: transform .22s; }
+:root .menu-item .menu-chev svg { color: var(--muted); }
+.menu-group[aria-expanded="true"] .menu-chev { transform: rotate(90deg); }
+.menu-group[aria-expanded="true"] > span { font-weight: 600; }
+.menu-sub { display: grid; grid-template-rows: 0fr; visibility: hidden; transition: grid-template-rows .22s ease, visibility .22s; }
+.menu-sub > div { min-height: 0; overflow: hidden; }
+.menu-group[aria-expanded="true"] + .menu-sub { grid-template-rows: 1fr; visibility: visible; }
+.menu-sub .menu-item { padding: 10px 12px 10px 44px; font-size: 15px; }
+@media (prefers-reduced-motion: reduce) { .menu-sub, .menu-chev { transition: none; } }
 
 /* ---------- Hojas emergentes ---------- */
 .sheet-backdrop {

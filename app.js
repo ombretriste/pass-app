@@ -1,7 +1,7 @@
 'use strict';
 
 // Versión de la app (se ve en la pantalla de inicio). Arreglos y ajustes: 0.1.x; novedades: 0.x.0.
-const APP_VERSION = '0.4.0';
+const APP_VERSION = '0.5.0';
 const DISPLAY_KEY = 'passctrl:display';
 const PROFILE_KEY = 'passctrl:profile'; // perfil a la vista en este dispositivo (solo su id)
 const FACE_HINT_KEY = 'passctrl:faceHint'; // 'off' = no volver a ofrecer Face ID al entrar
@@ -24,6 +24,7 @@ const ICONS = {
   palette: '<path d="M12 3a9 9 0 1 0 0 18c1.1 0 1.6-.9 1.2-1.8-.5-1-.1-2.2 1.1-2.2H17a4 4 0 0 0 4-4c0-5.5-4-10-9-10z"/><circle cx="7.5" cy="11" r="1.2"/><circle cx="10" cy="7" r="1.2"/><circle cx="15" cy="7.5" r="1.2"/>',
   info: '<circle cx="12" cy="12" r="8.5"/><path d="M12 11v5.5"/><circle cx="12" cy="7.8" r=".6" fill="currentColor"/>',
   help: '<circle cx="12" cy="12" r="8.5"/><path d="M9.6 9.6a2.5 2.5 0 1 1 3.5 2.3c-.7.3-1.1.8-1.1 1.5v.4"/><circle cx="12" cy="16.8" r=".6" fill="currentColor"/>',
+  gear: '<circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-2.8 1.17V21a2 2 0 1 1-4 0v-.09a1.65 1.65 0 0 0-2.9-1.08l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06A1.65 1.65 0 0 0 3.09 14H3a2 2 0 1 1 0-4h.09a1.65 1.65 0 0 0 1.28-2.9l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06A1.65 1.65 0 0 0 10 3.09V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 2.8 1.18l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06A1.65 1.65 0 0 0 20.91 10H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/>',
   chevron: '<path d="M9 5l7 7-7 7"/>',
 };
 const icon = (name, size = 22) =>
@@ -585,7 +586,7 @@ function askOrder(finish) {
 function review(parsed) {
   if (!Vault.open) return;
   if (!parsed.entries.some((o) => o.p)) {
-    toast('No se han encontrado claves en ese archivo. Mira los formatos en ⋯ › Instrucciones de uso.', { warn: true });
+    toast('No se han encontrado claves en ese archivo. Mira los formatos en ⋯ › Ayuda › Instrucciones de uso.', { warn: true });
     return;
   }
   openImport(parsed);
@@ -735,32 +736,63 @@ function openProfileName(p) {
 
 // ---------- Menú ⋯ ----------
 
+// Por temas: cada bloque (con `items`) despliega sus opciones debajo; solo hay uno abierto a la vez.
+// Con pocas opciones (app bloqueada) no hay bloques: salen todas seguidas, con su icono.
+const MENU_FLAT = 6;
 const MENU = [
   { label: 'Importar claves', icon: 'sheet', open: true, run: () => pickExcel() },
-  { label: 'Perfiles', icon: 'folder', open: true, run: () => openProfiles() },
+  { label: 'Ajustes', icon: 'gear', items: [
+    { label: 'Perfiles', icon: 'folder', open: true, run: () => openProfiles() },
+    { label: 'Cuenta', icon: 'user', open: true, run: () => openAccountSheet() },
+    { label: () => `Abrir con ${faceName()}`, icon: 'face', open: true, face: true, run: () => openFaceSheet() },
+    { label: 'Opciones de visualización', icon: 'palette', run: () => openDisplaySheet() },
+  ] },
+  { label: 'Ayuda', icon: 'help', items: [
+    { label: 'Instrucciones de uso', icon: 'help', run: () => openHelpSheet() },
+    { label: 'Información', icon: 'info', run: () => openInfoSheet() },
+  ] },
   { label: 'Bloquear ahora', icon: 'lock', open: true, run: () => lockNow() },
-  { label: () => `Abrir con ${faceName()}`, icon: 'face', open: true, face: true, run: () => openFaceSheet() },
-  { label: 'Cuenta', icon: 'user', open: true, run: () => openAccountSheet() },
-  { label: 'Opciones de visualización', icon: 'palette', run: () => openDisplaySheet() },
-  { label: 'Instrucciones de uso', icon: 'help', run: () => openHelpSheet() },
-  { label: 'Información', icon: 'info', run: () => openInfoSheet() },
 ];
 
 let canFace = false;
 faceReady.then((ok) => { canFace = ok; });
+// Lo que toca ahora: sin lo que no se puede usar, y sin bloques de una sola opción
+function menuItems() {
+  const can = (m) => (!m.open || Vault.open) && (!m.face || canFace);
+  const items = MENU.filter(can).map((m) => (m.items ? { ...m, items: m.items.filter(can) } : m));
+  const flat = items.flatMap((m) => m.items ?? m);
+  return flat.length <= MENU_FLAT ? flat : items.flatMap((m) => (m.items && m.items.length < 2 ? m.items : m));
+}
 function openMenu() {
   const menu = $('menu');
-  const items = MENU.filter((m) => (!m.open || Vault.open) && (!m.face || canFace));
-  menu.innerHTML = items.map((m, i) =>
-    `<button class="menu-item" role="menuitem" data-i="${i}">${icon(m.icon, 20)}<span>${typeof m.label === 'function' ? m.label() : m.label}</span></button>`).join('');
-  menu.querySelectorAll('.menu-item').forEach((b) => b.addEventListener('click', () => {
+  const items = menuItems();
+  const name = (m) => (typeof m.label === 'function' ? m.label() : m.label);
+  menu.innerHTML = items.map((m, i) => (m.items ? `
+    <button class="menu-item menu-group" role="menuitem" aria-expanded="false" data-g="${i}">${icon(m.icon, 20)}<span>${name(m)}</span><i class="menu-chev">${icon('chevron', 16)}</i></button>
+    <div class="menu-sub" role="group" aria-label="${name(m)}" inert><div>
+      ${m.items.map((x, j) => `<button class="menu-item" role="menuitem" data-i="${i}" data-j="${j}"><span>${name(x)}</span></button>`).join('')}
+    </div></div>` :
+    `<button class="menu-item" role="menuitem" data-i="${i}">${icon(m.icon, 20)}<span>${name(m)}</span></button>`)).join('');
+  const groups = [...menu.querySelectorAll('.menu-group')];
+  groups.forEach((g) => g.addEventListener('click', () => {
+    const open = g.getAttribute('aria-expanded') !== 'true';
+    groups.forEach((x) => {
+      const on = x === g && open;
+      x.setAttribute('aria-expanded', String(on));
+      x.nextElementSibling.inert = !on;
+    });
+  }));
+  menu.querySelectorAll('.menu-item[data-i]').forEach((b) => b.addEventListener('click', () => {
+    const m = items[b.dataset.i];
     closeMenu();
-    items[b.dataset.i].run();
+    (b.dataset.j === undefined ? m : m.items[b.dataset.j]).run();
   }));
   const r = $('menu-btn').getBoundingClientRect();
   menu.style.top = `${r.bottom + 6}px`;
   menu.style.right = `${Math.max(8, window.innerWidth - r.right)}px`;
+  menu.style.maxHeight = `${Math.max(160, window.innerHeight - r.bottom - 18)}px`;
   menu.hidden = false;
+  menu.scrollTop = 0;
   $('menu-btn').setAttribute('aria-expanded', 'true');
 }
 function closeMenu() {
@@ -898,15 +930,15 @@ const HELP = [
   ] },
   { icon: 'folder', title: 'Perfiles', items: [
     'Separan tus claves, por ejemplo <b>Trabajo</b> y <b>Personal</b>. Cambia de uno a otro arriba de la lista.',
-    'Con el botón de la carpeta, o en <b>⋯ › Perfiles</b>, puedes crear, renombrar y borrar perfiles.',
+    'Con el botón de la carpeta, o en <b>⋯ › Ajustes › Perfiles</b>, puedes crear, renombrar y borrar perfiles.',
     'El archivo se importa en el <b>perfil que tengas a la vista</b> y no toca los demás.',
     'Para pasar una clave a otro perfil, edítala y cambia <b>Perfil</b>.',
   ] },
   { icon: 'lock', title: 'Seguridad', items: [
     'Todo se cifra con tu clave maestra <b>antes de salir del dispositivo</b>. El servidor solo guarda datos ilegibles.',
-    'Con <b>Face ID</b> o <b>Touch ID</b> activado, la app se abre sola al reconocerte. Se activa en cada dispositivo, en <b>⋯ › Abrir con Face ID</b>.',
+    'Con <b>Face ID</b> o <b>Touch ID</b> activado, la app se abre sola al reconocerte. Se activa en cada dispositivo, en <b>⋯ › Ajustes › Abrir con Face ID</b>.',
     'Se bloquea sola a los <b>5 minutos</b> sin usarla y siempre al cerrarla. También con <b>⋯ › Bloquear ahora</b>.',
-    'Para cambiar la clave maestra: <b>⋯ › Cuenta › Cambiar la clave maestra</b>. En los demás dispositivos te pedirá la nueva.',
+    'Para cambiar la clave maestra: <b>⋯ › Ajustes › Cuenta › Cambiar la clave maestra</b>. En los demás dispositivos te pedirá la nueva.',
     'Sin conexión puedes ver y editar; los cambios suben cuando vuelve.',
   ] },
 ];
